@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Upload, Link as LinkIcon, HardDrive, Film, Play, CheckCircle2, AlertCircle } from 'lucide-react';
 import { RemoteUrlSource } from '../../streaming/sources/RemoteUrlSource';
 import { MovieSourceConfig } from '../../types';
+import { apiClient } from '../../services/api';
 import { toast } from 'react-hot-toast';
 
 interface AddMovieModalProps {
@@ -42,16 +43,38 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       toast.error('Please select a video file and enter a title');
       return;
     }
-    if (onUploadFile) {
-      setIsUploading(true);
-      try {
+
+    setIsUploading(true);
+    try {
+      if (onUploadFile) {
         await onUploadFile(uploadFile, uploadTitle, uploadDesc);
-        onClose();
-      } catch (err: any) {
-        toast.error('Upload failed: ' + err.message);
-      } finally {
-        setIsUploading(false);
+      } else {
+        const formData = new FormData();
+        formData.append('video', uploadFile);
+        formData.append('title', uploadTitle);
+        formData.append('description', uploadDesc);
+
+        const res = await apiClient.post('/movies/upload', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+
+        const createdMovie = res.data;
+        toast.success(`Uploaded "${createdMovie.title}"! Transcoding job queued.`, { icon: '⚙️' });
+
+        onSelectSource({
+          id: createdMovie.id,
+          title: createdMovie.title,
+          sourceType: 'upload',
+          sourceUrl: createdMovie.videoUrl,
+          manifestUrl: createdMovie.manifestUrl,
+          processingStatus: createdMovie.processingStatus || 'uploaded',
+        });
       }
+      onClose();
+    } catch (err: any) {
+      toast.error('Upload failed: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setIsUploading(false);
     }
   };
 

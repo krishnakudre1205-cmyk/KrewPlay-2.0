@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Upload, Film, Trash2, Play, HardDrive, RefreshCw, Plus } from 'lucide-react';
 import { MainLayout } from '../../components/layout/MainLayout';
 import { AddMovieModal } from '../../components/movie/AddMovieModal';
+import { ProcessingStatusBadge } from '../../components/movie/ProcessingStatusBadge';
 import { MovieSourceConfig } from '../../types';
 import { apiClient } from '../../services/api';
 import { toast } from 'react-hot-toast';
@@ -34,6 +35,35 @@ export default function Host() {
   useEffect(() => {
     fetchLibrary();
   }, []);
+
+  // Polling mechanism for active transcoding jobs
+  useEffect(() => {
+    const hasActiveJobs = movies.some(
+      (m) => m.processingStatus === 'uploaded' || m.processingStatus === 'processing'
+    );
+
+    if (!hasActiveJobs) return;
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await apiClient.get('/movies');
+        const updatedList = res.data || [];
+        setMovies(updatedList);
+
+        // Stop polling if all jobs reached terminal status
+        const stillActive = updatedList.some(
+          (m: any) => m.processingStatus === 'uploaded' || m.processingStatus === 'processing'
+        );
+        if (!stillActive) {
+          clearInterval(interval);
+        }
+      } catch {
+        // network polling error fallback
+      }
+    }, 3000);
+
+    return () => clearInterval(interval);
+  }, [movies]);
 
   const handleSourceSelected = (config: MovieSourceConfig) => {
     const roomCode = Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -254,9 +284,10 @@ export default function Host() {
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="font-bold text-white text-base truncate">{movie.title}</h3>
-                      <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 uppercase tracking-wider">
-                        {movie.processingStatus || 'READY ABR'}
-                      </span>
+                      <ProcessingStatusBadge
+                        status={movie.processingStatus}
+                        progress={movie.processingProgress}
+                      />
                     </div>
                     <p className="text-xs text-slate-400 line-clamp-2">{movie.description || 'No description provided.'}</p>
                   </div>
