@@ -1,25 +1,5 @@
 export type MovieSourceType = 'upload' | 'url' | 'local' | 'cloud' | 'p2p';
 
-export interface MovieRendition {
-  resolution: '360p' | '480p' | '720p' | '1080p';
-  bitrate: number;
-  width: number;
-  height: number;
-  manifestUrl: string;
-}
-
-export interface MovieSourceConfig {
-  id: string;
-  type: MovieSourceType;
-  title: string;
-  description?: string;
-  videoUrl?: string;
-  localFile?: File;
-  posterUrl?: string;
-  renditions?: MovieRendition[];
-  fileSize?: number;
-}
-
 export interface User {
   id: string;
   username: string;
@@ -31,6 +11,24 @@ export interface User {
   createdAt?: string;
 }
 
+export interface MovieRendition {
+  resolution: '360p' | '480p' | '720p' | '1080p' | 'original';
+  bitrate: number;
+  width?: number;
+  height?: number;
+  url: string;
+}
+
+export interface MovieSourceConfig {
+  id: string;
+  title: string;
+  sourceType: MovieSourceType;
+  sourceUrl?: string;
+  localFile?: File;
+  posterUrl?: string;
+  renditions?: MovieRendition[];
+}
+
 export interface Movie {
   id: string;
   title: string;
@@ -38,7 +36,9 @@ export interface Movie {
   duration?: number;
   posterUrl?: string;
   videoUrl: string;
-  sourceType: MovieSourceType;
+  sourceType?: MovieSourceType;
+  sourceUrl?: string;
+  localFile?: File;
   isProcessing?: boolean;
   processingStatus?: 'uploaded' | 'validating' | 'processing' | 'ready' | 'failed';
   processingProgress?: number;

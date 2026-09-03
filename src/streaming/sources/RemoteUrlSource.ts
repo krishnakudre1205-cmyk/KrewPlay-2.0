@@ -1,57 +1,26 @@
-import { IMovieSource } from './MovieSource';
-import { MovieSourceType, MovieRendition, MovieSourceConfig } from '../../types';
+import { BaseMovieSource } from './MovieSource';
+import { MovieRendition } from '../../types';
 
-export class RemoteUrlSource implements IMovieSource {
-  private id: string;
-  private title: string;
-  private description: string;
-  private videoUrl: string;
-  private isValidated: boolean = false;
+export class RemoteUrlSource extends BaseMovieSource {
+  private remoteUrl: string;
 
-  constructor(config: MovieSourceConfig) {
-    this.id = config.id;
-    this.title = config.title;
-    this.description = config.description || 'Pasted Direct Video Stream';
-    this.videoUrl = config.videoUrl || '';
+  constructor(id: string, title: string, remoteUrl: string, renditions: MovieRendition[] = []) {
+    super(id, title, 'url');
+    this.remoteUrl = remoteUrl;
+    this.renditions = renditions.length > 0 ? renditions : [
+      {
+        resolution: 'original',
+        bitrate: 3500000,
+        url: remoteUrl,
+      },
+    ];
   }
 
-  public getId(): string {
-    return this.id;
+  public getInitialPlayableUrl(): string {
+    return this.remoteUrl;
   }
 
-  public getType(): MovieSourceType {
-    return 'url';
-  }
-
-  public getTitle(): string {
-    return this.title;
-  }
-
-  public getDescription(): string {
-    return this.description;
-  }
-
-  public getOriginalUrl(): string {
-    return this.videoUrl;
-  }
-
-  public getManifestUrl(): string | null {
-    // If URL is an HLS/DASH manifest URL (.m3u8 / .mpd)
-    if (this.videoUrl.endsWith('.m3u8') || this.videoUrl.endsWith('.mpd')) {
-      return this.videoUrl;
-    }
-    return null;
-  }
-
-  public isAdaptive(): boolean {
-    return this.getManifestUrl() !== null;
-  }
-
-  public getRenditions(): MovieRendition[] {
-    return [];
-  }
-
-  public static validateUrlSyntax(url: string): boolean {
+  public static isValidMediaUrl(url: string): boolean {
     if (!url || typeof url !== 'string') return false;
     try {
       const parsed = new URL(url);
@@ -61,18 +30,23 @@ export class RemoteUrlSource implements IMovieSource {
     }
   }
 
-  public async prepare(): Promise<void> {
-    if (!RemoteUrlSource.validateUrlSyntax(this.videoUrl)) {
-      throw new Error('Invalid URL format. Must start with http:// or https://');
+  public static async checkCorsAndFormat(url: string): Promise<{ ok: boolean; message?: string }> {
+    if (!this.isValidMediaUrl(url)) {
+      return { ok: false, message: 'Invalid URL scheme. Only HTTP and HTTPS URLs are allowed.' };
     }
-    this.isValidated = true;
-  }
 
-  public isReady(): boolean {
-    return this.isValidated;
-  }
-
-  public destroy(): void {
-    // No local resources to release
+    try {
+      const response = await fetch(url, { method: 'HEAD' });
+      if (!response.ok && response.status !== 405) {
+        return { ok: false, message: `URL returned HTTP status ${response.status}` };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      // CORS failure or network error
+      return {
+        ok: false,
+        message: 'Unable to reach video URL. Ensure CORS is enabled on the remote server.',
+      };
+    }
   }
 }

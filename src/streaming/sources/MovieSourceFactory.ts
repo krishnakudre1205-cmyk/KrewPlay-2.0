@@ -5,16 +5,32 @@ import { LocalFileSource } from './LocalFileSource';
 import { MovieSourceConfig } from '../../types';
 
 export class MovieSourceFactory {
-  public static create(config: MovieSourceConfig): IMovieSource {
-    switch (config.type) {
+  public static createSource(config: MovieSourceConfig): IMovieSource {
+    switch (config.sourceType) {
       case 'upload':
-        return new UploadedMovieSource(config);
+        return new UploadedMovieSource(
+          config.id,
+          config.title,
+          config.sourceUrl || '',
+          config.renditions || []
+        );
+
       case 'url':
-        return new RemoteUrlSource(config);
+        return new RemoteUrlSource(
+          config.id,
+          config.title,
+          config.sourceUrl || '',
+          config.renditions || []
+        );
+
       case 'local':
-        return new LocalFileSource(config);
+        if (!config.localFile) {
+          throw new Error('Local file is required for LocalFileSource');
+        }
+        return new LocalFileSource(config.id, config.localFile, config.renditions || []);
+
       default:
-        throw new Error(`Unsupported movie source type: ${config.type}`);
+        throw new Error(`Unsupported movie source type: ${config.sourceType}`);
     }
   }
 }
