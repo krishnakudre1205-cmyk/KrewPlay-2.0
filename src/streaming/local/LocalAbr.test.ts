@@ -6,6 +6,28 @@ import { LocalTranscoder } from './LocalTranscoder';
 import { LocalAbrPreparationManager } from './LocalAbrPreparationManager';
 import { LocalFileSource } from '../sources/LocalFileSource';
 
+vi.mock('@ffmpeg/ffmpeg', () => {
+  return {
+    FFmpeg: class {
+      on() {}
+      async load() {}
+      async writeFile() {}
+      async exec() {}
+      async readFile() {
+        return new Uint8Array([0, 0, 0, 1, 104, 105]);
+      }
+      async deleteFile() {}
+      terminate() {}
+    },
+  };
+});
+
+vi.mock('@ffmpeg/util', () => {
+  return {
+    fetchFile: async () => new Uint8Array([1, 2, 3]),
+  };
+});
+
 describe('Phase B: Real Local File Progressive ABR Engine', () => {
   it('detects system & browser capabilities correctly', () => {
     const report = LocalCapabilities.inspect();
