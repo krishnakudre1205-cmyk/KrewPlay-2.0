@@ -4,7 +4,6 @@ import {
   MessageSquare,
   Users,
   Send,
-  Activity,
   Mic,
   MicOff,
   AlertTriangle,
@@ -12,19 +11,33 @@ import {
   Pause,
   Volume2,
   VolumeX,
+  Tv,
+  RotateCcw,
+  RotateCw,
 } from 'lucide-react';
 import { TopBar } from '../../components/room/TopBar';
 import { ThemeParticles } from '../../components/room/ThemeParticles';
 import { Avatar } from '../../components/room/Avatar';
 import { socket } from '../../services/socket';
 import { toast } from 'react-hot-toast';
-import { ChatMessage, EmojiReaction, SyncTelemetryData, AbrQuality, RoomMovieMeta } from '../../types';
+import { ChatMessage, EmojiReaction, SyncTelemetryData, AbrQuality, RoomMovieMeta, AuthoritativePlayerState } from '../../types';
 import { VideoPlayer } from '../../components/player/VideoPlayer';
 import { PlaybackSyncEngine } from '../../sync/PlaybackSyncEngine';
 import { MovieSourceFactory } from '../../streaming/sources/MovieSourceFactory';
 import { IMovieSource } from '../../streaming/sources/MovieSource';
 
 const QUICK_EMOJIS = ['👍', '😂', '🍿', '⏸️', '▶️', '❤️', '😱', '👏', '🎉', '🔥'];
+
+const QUICK_MESSAGES = [
+  '👍 Nice!',
+  '😂 LOL',
+  '🍿 Ready?',
+  '⏸ Pause',
+  '▶ Play',
+  '⏩ Skip +10',
+  '⏪ Back 10',
+  '🎉 Let\'s Go!',
+];
 
 const QUALITY_OPTIONS: AbrQuality[] = [
   { resolution: 'auto', bitrate: 0, label: 'Auto (ABR)' },
@@ -49,9 +62,14 @@ export default function Room() {
 
   const [isHost, setIsHost] = useState(true);
   const [participants, setParticipants] = useState<any[]>([]);
-  const [movieMeta, setMovieMeta] = useState<RoomMovieMeta | null>(null);
-  const [theme, setTheme] = useState('default');
+  const [movieMeta, setMovieMeta] = useState<RoomMovieMeta | null>(() => {
+    if (!roomCode) return null;
+    const saved = localStorage.getItem(`room_movie_${roomCode}`);
+    return saved ? JSON.parse(saved) : null;
+  });
+  const [theme] = useState('default');
   const [isLocked, setIsLocked] = useState(false);
+  const [theatreMode, setTheatreMode] = useState(false);
 
   // Playback & UI State
   const [isPlaying, setIsPlaying] = useState(false);
@@ -100,6 +118,14 @@ export default function Room() {
         sourceUrl: movieMeta.videoUrl || '',
       });
     }
+    if (movieMeta?.sourceType === 'local' && movieMeta.videoUrl) {
+      return MovieSourceFactory.createSource({
+        id: movieMeta.movieId || 'local_movie',
+        title: movieMeta.movieName || 'Local File',
+        sourceType: 'local',
+        sourceUrl: movieMeta.videoUrl,
+      });
+    }
     // Default fallback sample stream
     return MovieSourceFactory.createSource({
       id: 'default_sample',
@@ -113,153 +139,149 @@ export default function Room() {
   useEffect(() => {
     if (!roomCode) return;
 
-    // Join room
     socket.emit('room:join', {
       roomCode,
       userId: currentUser.id || `user_${Math.random().toString(36).substring(2, 8)}`,
       username: currentUser.username,
-      avatar: currentUser.avatar,
     });
 
-    // Create sync engine instance
-    const engine = new PlaybackSyncEngine({
-      socket,
-      roomCode,
-      isHost,
-      videoElement: videoRef.current,
-      onTelemetry: (t) => setTelemetry(t),
-      onStateUpdate: (s) => {
-        setIsPlaying(s.isPlaying);
-      },
-    });
-    syncEngineRef.current = engine;
-
-    socket.on('room:join_success', (data: any) => {
-      if (data.isHost !== undefined) {
-        setIsHost(data.isHost);
-        engine.setIsHost(data.isHost);
+    socket.on('room:state', (data) => {
+      setParticipants(data.participants || []);
+      if (data.movieMeta) {
+        setMovieMeta(data.movieMeta);
       }
+      const myId = socket.id;
+      const isRoomHost = data.hostSocketId ? data.hostSocketId === myId : data.isHost;
+      setIsHost(isRoomHost);
+    });
+
+    socket.on('room:join_success', (data) => {
+      setIsHost(data.isHost);
+      if (data.movieMeta) setMovieMeta(data.movieMeta);
       if (data.roomState?.participants) setParticipants(data.roomState.participants);
-      if (data.roomState?.movieMeta) setMovieMeta(data.roomState.movieMeta);
     });
 
-    socket.on('room:state', (state: any) => {
-      if (state.participants) setParticipants(state.participants);
-      if (state.movieMeta) setMovieMeta(state.movieMeta);
-      if (state.hostUserId) {
-        const hostFlag = state.hostUserId === (currentUser.id || state.hostUserId);
-        setIsHost(hostFlag);
-        engine.setIsHost(hostFlag);
-      }
-    });
-
-    socket.on('room:member_joined', (member: any) => {
-      toast.success(`${member.name || 'Watcher'} joined room`, { icon: '👋' });
-    });
-
-    socket.on('room:member_left', (member: any) => {
-      toast(`${member.name || 'Watcher'} left room`, { icon: '🚪' });
-    });
-
-    socket.on('room:error', (err: any) => {
-      toast.error(err.message || 'Room error encountered');
-    });
-
-    socket.on('chat_message', (msg: ChatMessage) => {
+    socket.on('chat:message', (msg: ChatMessage) => {
       setChatMessages((prev) => [...prev, msg]);
     });
 
-    socket.on('emoji_reaction', (reaction: EmojiReaction) => {
+    socket.on('room:reaction', (reaction: EmojiReaction) => {
       setReactions((prev) => [...prev, reaction]);
       setTimeout(() => {
         setReactions((prev) => prev.filter((r) => r.id !== reaction.id));
       }, 3000);
     });
 
-    return () => {
-      socket.emit('room:leave', { roomCode });
-      engine.cleanup();
-      syncEngineRef.current = null;
-      socket.off('room:join_success');
-      socket.off('room:state');
-      socket.off('room:member_joined');
-      socket.off('room:member_left');
-      socket.off('room:error');
-      socket.off('chat_message');
-      socket.off('emoji_reaction');
-    };
-  }, [roomCode, currentUser]);
+    // Sub-Phase 4B: Instantiate Authoritative PlaybackSyncEngine
+    const syncEngine = new PlaybackSyncEngine({
+      socket,
+      roomCode,
+      isHost,
+      videoElement: videoRef.current,
+      onTelemetry: (data: SyncTelemetryData) => {
+        setTelemetry(data);
+      },
+      onStateUpdate: (state: AuthoritativePlayerState) => {
+        setIsPlaying(state.isPlaying);
+        setCurrentTime(state.position);
+      },
+    });
 
-  // Host playback controls
+    syncEngineRef.current = syncEngine;
+
+    // Resume timestamp if any
+    const resumeTs = localStorage.getItem('resume-timestamp');
+    if (resumeTs) {
+      const ts = parseFloat(resumeTs);
+      if (!isNaN(ts) && ts > 0) {
+        setTimeout(() => {
+          if (isHost) syncEngine.sendHostCommand('seek', ts);
+        }, 800);
+      }
+      localStorage.removeItem('resume-timestamp');
+    }
+
+    return () => {
+      syncEngine.cleanup();
+      socket.off('room:state');
+      socket.off('room:join_success');
+      socket.off('chat:message');
+      socket.off('room:reaction');
+    };
+  }, [roomCode, currentUser, isHost]);
+
   const handleTogglePlay = () => {
     if (!isHost) {
-      toast.error('Only the host has playback authority', { icon: '🔒' });
+      toast.error('Only the host has playback authority');
       return;
     }
     const nextState = !isPlaying;
-    setIsPlaying(nextState);
-    if (nextState) {
-      syncEngineRef.current?.sendHostCommand('play');
-    } else {
-      syncEngineRef.current?.sendHostCommand('pause');
-    }
+    syncEngineRef.current?.sendHostCommand(nextState ? 'play' : 'pause', currentTime);
   };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const seekTime = parseFloat(e.target.value);
     if (!isHost) {
-      toast.error('Only the host has seek authority', { icon: '🔒' });
+      toast.error('Only the host can seek');
       return;
     }
-    setCurrentTime(seekTime);
-    syncEngineRef.current?.sendHostCommand('seek', seekTime);
+    const target = parseFloat(e.target.value);
+    setCurrentTime(target);
+    syncEngineRef.current?.sendHostCommand('seek', target);
   };
 
-  const handleSendMessage = (e: React.FormEvent) => {
+  const handleSkip = (seconds: number) => {
+    if (!isHost) {
+      toast.error('Only the host can seek');
+      return;
+    }
+    const target = Math.max(0, Math.min(duration, currentTime + seconds));
+    setCurrentTime(target);
+    syncEngineRef.current?.sendHostCommand('seek', target);
+  };
+
+  const sendMessage = (e: React.FormEvent) => {
     e.preventDefault();
     if (!messageInput.trim()) return;
 
-    const newMsg: ChatMessage = {
-      id: Math.random().toString(),
+    const msg: ChatMessage = {
+      id: Math.random().toString(36).substring(2, 9),
       participantName: currentUser.username,
       message: messageInput.trim(),
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
-    setChatMessages((prev) => [...prev, newMsg]);
-    socket.emit('send_chat', { roomCode, message: messageInput.trim() });
+    socket.emit('chat:message', { roomCode, message: msg });
+    setChatMessages((prev) => [...prev, msg]);
     setMessageInput('');
   };
 
   const sendReaction = (emoji: string) => {
-    const reaction: EmojiReaction = {
-      id: Math.random().toString(),
+    const rxn: EmojiReaction = {
+      id: Math.random().toString(36).substring(2, 9),
       emoji,
       senderName: currentUser.username,
-      x: Math.random() * 80 + 10,
-      y: Math.random() * 60 + 20,
+      x: 30 + Math.random() * 40,
+      y: 40 + Math.random() * 30,
     };
-    setReactions((prev) => [...prev, reaction]);
-    socket.emit('send_reaction', { roomCode, emoji });
+    socket.emit('room:reaction', { roomCode, reaction: rxn });
+    setReactions((prev) => [...prev, rxn]);
+    setTimeout(() => {
+      setReactions((prev) => prev.filter((r) => r.id !== rxn.id));
+    }, 3000);
   };
 
-  const formatTime = (seconds: number) => {
-    if (!seconds || isNaN(seconds)) return '0:00';
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
+  const formatTime = (sec: number) => {
+    const mins = Math.floor(sec / 60);
+    const secs = Math.floor(sec % 60);
     return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
-  const cycleTheme = () => {
-    const themes = ['default', 'cyberpunk', 'midnight', 'neon', 'sunset'];
-    const currentIndex = themes.indexOf(theme);
-    const nextTheme = themes[(currentIndex + 1) % themes.length];
-    setTheme(nextTheme);
-    toast.success(`Theme set to: ${nextTheme}`, { icon: '🎨' });
-  };
-
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col relative overflow-hidden select-none">
+    <div className="relative min-h-screen bg-burgundy-950 text-lavender-50 flex flex-col overflow-hidden font-sans select-none">
+      {/* Decorative ambient background glows */}
+      <div className="pointer-events-none absolute -top-40 -left-40 h-[600px] w-[600px] rounded-full bg-maroon-900/15 blur-[120px] ambient-blur-1 z-0" />
+      <div className="pointer-events-none absolute top-1/2 -right-40 h-[600px] w-[600px] rounded-full bg-lavender-600/10 blur-[150px] ambient-blur-2 z-0" />
+
       <ThemeParticles theme={theme} />
 
       {/* Top Header Navigation */}
@@ -270,7 +292,6 @@ export default function Room() {
         isHost={isHost}
         isLocked={isLocked}
         onToggleLock={() => setIsLocked(!isLocked)}
-        onOpenThemes={cycleTheme}
         onToggleSyncHud={() => setShowSyncHud(!showSyncHud)}
         onLeaveRoom={() => navigate('/')}
       />
@@ -294,7 +315,7 @@ export default function Room() {
         <div className="flex-1 flex flex-col space-y-4">
           {/* Local File Warning for Watchers */}
           {!isHost && movieMeta?.sourceType === 'local' && (
-            <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 text-xs text-amber-300 flex items-center gap-3">
+            <div className="bg-amber-950/30 border border-amber-500/30 rounded-2xl p-4 text-xs text-amber-300 flex items-center gap-3">
               <AlertTriangle className="w-5 h-5 shrink-0 text-amber-400" />
               <span>
                 Host is playing a local video on their machine. Local media files cannot be streamed remotely without a direct peer sharing channel.
@@ -302,8 +323,12 @@ export default function Room() {
             </div>
           )}
 
-          {/* Universal VideoPlayer Integration */}
-          <div className="relative aspect-video bg-slate-900 rounded-3xl border border-slate-800 overflow-hidden shadow-2xl group">
+          {/* Universal VideoPlayer Container */}
+          <div
+            className={`relative ${
+              theatreMode ? 'aspect-[21/9]' : 'aspect-video'
+            } bg-burgundy-950/80 rounded-3xl border border-burgundy-900/50 overflow-hidden shadow-2xl group transition-all duration-300`}
+          >
             <VideoPlayer
               source={movieSource}
               onVideoRef={(el) => {
@@ -330,8 +355,8 @@ export default function Room() {
               }}
             />
 
-            {/* Custom Overlay Controls */}
-            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950 via-slate-950/80 to-transparent p-4 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col gap-3 z-20">
+            {/* Custom Cinematic Overlay Controls */}
+            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-burgundy-950 via-burgundy-950/80 to-transparent p-4 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col gap-3 z-20">
               {/* Seek Bar */}
               <input
                 type="range"
@@ -340,36 +365,63 @@ export default function Room() {
                 value={currentTime}
                 onChange={handleSeek}
                 disabled={!isHost}
-                className="w-full h-1.5 bg-slate-700 accent-indigo-500 rounded-lg cursor-pointer disabled:opacity-50"
+                className="w-full h-1.5 bg-burgundy-900 accent-maroon-500 rounded-lg cursor-pointer disabled:opacity-50"
               />
 
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3">
                   <button
                     onClick={handleTogglePlay}
-                    className="p-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg transition-transform hover:scale-105 cursor-pointer"
+                    className="p-2.5 rounded-xl bg-gradient-to-r from-maroon-700 to-maroon-600 hover:from-maroon-600 hover:to-maroon-500 text-white shadow-lg transition-transform hover:scale-105 cursor-pointer"
                   >
-                    {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current" />}
+                    {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
                   </button>
 
-                  <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleSkip(-10)}
+                    disabled={!isHost}
+                    className="p-2 rounded-xl bg-burgundy-900/50 hover:bg-burgundy-800 text-lavender-200 transition-colors cursor-pointer disabled:opacity-40"
+                    title="Rewind 10s"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    onClick={() => handleSkip(10)}
+                    disabled={!isHost}
+                    className="p-2 rounded-xl bg-burgundy-900/50 hover:bg-burgundy-800 text-lavender-200 transition-colors cursor-pointer disabled:opacity-40"
+                    title="Forward 10s"
+                  >
+                    <RotateCw className="w-4 h-4" />
+                  </button>
+
+                  <div className="flex items-center gap-2 ml-1">
                     <button
                       onClick={() => {
                         const nextMute = !isMuted;
                         setIsMuted(nextMute);
                         if (videoRef.current) videoRef.current.muted = nextMute;
                       }}
-                      className="text-slate-300 hover:text-white cursor-pointer"
+                      className="text-lavender-300 hover:text-white cursor-pointer"
                     >
                       {isMuted ? <VolumeX className="w-5 h-5 text-rose-400" /> : <Volume2 className="w-5 h-5" />}
                     </button>
-                    <span className="text-xs font-mono text-slate-300">
+                    <span className="text-xs font-mono text-lavender-200">
                       {formatTime(currentTime)} / {formatTime(duration)}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-3">
+                  {/* Theatre Mode Toggle */}
+                  <button
+                    onClick={() => setTheatreMode(!theatreMode)}
+                    className="p-2 rounded-xl bg-burgundy-900/50 hover:bg-burgundy-800 text-lavender-300 hover:text-white transition-colors cursor-pointer"
+                    title={theatreMode ? 'Normal View' : 'Theatre Mode'}
+                  >
+                    <Tv className="w-4 h-4" />
+                  </button>
+
                   {/* Quality Selector */}
                   <select
                     value={selectedQuality.resolution}
@@ -377,10 +429,10 @@ export default function Room() {
                       const opt = QUALITY_OPTIONS.find((q) => q.resolution === e.target.value);
                       if (opt) setSelectedQuality(opt);
                     }}
-                    className="px-2.5 py-1 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-indigo-400 focus:outline-none cursor-pointer"
+                    className="px-2.5 py-1 rounded-xl bg-burgundy-900/60 border border-burgundy-800 text-xs font-bold text-lavender-200 focus:outline-none cursor-pointer"
                   >
                     {QUALITY_OPTIONS.map((q) => (
-                      <option key={q.resolution} value={q.resolution}>
+                      <option key={q.resolution} value={q.resolution} className="bg-burgundy-950 text-white">
                         {q.label}
                       </option>
                     ))}
@@ -390,44 +442,46 @@ export default function Room() {
             </div>
           </div>
 
-          {/* Quick Reaction Bar */}
-          <div className="flex items-center justify-between bg-slate-900 border border-slate-800 rounded-2xl p-3">
-            <div className="flex items-center gap-2 overflow-x-auto">
-              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider px-2">Reactions:</span>
+          {/* Quick Reaction Bar & Status Pills */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-burgundy-950/60 border border-burgundy-900/50 rounded-2xl p-3">
+            <div className="flex items-center gap-2 overflow-x-auto w-full sm:w-auto">
+              <span className="text-xs font-bold text-lavender-400/60 uppercase tracking-wider px-1">Reactions:</span>
               {QUICK_EMOJIS.map((emoji, idx) => (
                 <button
                   key={idx}
                   onClick={() => sendReaction(emoji)}
-                  className="p-2 rounded-xl bg-slate-950 hover:bg-indigo-600/20 border border-slate-800 text-lg hover:scale-125 transition-transform cursor-pointer"
+                  className="p-1.5 rounded-xl bg-burgundy-900/30 hover:bg-maroon-900/40 border border-burgundy-800/40 text-lg hover:scale-125 transition-transform cursor-pointer"
                 >
                   {emoji}
                 </button>
               ))}
             </div>
 
-            {/* Voice Mute Toggle Placeholder */}
+            {/* Voice Mute Toggle */}
             <button
               onClick={() => setIsMicMuted(!isMicMuted)}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                 isMicMuted
-                  ? 'bg-slate-950 border-slate-800 text-slate-400'
-                  : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                  ? 'bg-burgundy-950 border-burgundy-900/60 text-lavender-300'
+                  : 'bg-emerald-950/30 border-emerald-500/40 text-emerald-400'
               }`}
             >
               {isMicMuted ? <MicOff className="w-4 h-4 text-rose-400" /> : <Mic className="w-4 h-4 text-emerald-400" />}
-              <span>{isMicMuted ? 'Muted' : 'Speaking'}</span>
+              <span>{isMicMuted ? 'Mic Off' : 'Speaking'}</span>
             </button>
           </div>
         </div>
 
         {/* Right Sidebar: Chat & Watchers */}
-        <div className="w-full lg:w-96 flex flex-col bg-slate-900 border border-slate-800 rounded-3xl h-[600px] lg:h-auto overflow-hidden shadow-xl">
+        <div className="w-full lg:w-96 flex flex-col bg-burgundy-950/60 border border-burgundy-900/50 rounded-3xl h-[600px] lg:h-auto overflow-hidden shadow-xl">
           {/* Sidebar Tabs Header */}
-          <div className="flex border-b border-slate-800 bg-slate-950/50">
+          <div className="flex border-b border-burgundy-900/40 bg-burgundy-950/80">
             <button
               onClick={() => setActiveTab('chat')}
               className={`flex-1 py-3 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                activeTab === 'chat' ? 'text-indigo-400 border-b-2 border-indigo-500 bg-slate-900/50' : 'text-slate-400 hover:text-slate-200'
+                activeTab === 'chat'
+                  ? 'text-lavender-50 border-b-2 border-maroon-600 bg-burgundy-900/30'
+                  : 'text-lavender-400/60 hover:text-lavender-200'
               }`}
             >
               <MessageSquare className="w-4 h-4" />
@@ -437,104 +491,130 @@ export default function Room() {
               onClick={() => setActiveTab('watchers')}
               className={`flex-1 py-3 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                 activeTab === 'watchers'
-                  ? 'text-indigo-400 border-b-2 border-indigo-500 bg-slate-900/50'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'text-lavender-50 border-b-2 border-maroon-600 bg-burgundy-900/30'
+                  : 'text-lavender-400/60 hover:text-lavender-200'
               }`}
             >
               <Users className="w-4 h-4" />
-              <span>Watchers ({participants.length})</span>
+              <span>Watchers ({participants.length || 1})</span>
             </button>
           </div>
 
-          {/* Sidebar Tab Content */}
+          {/* Tab Content */}
           <div className="flex-1 p-4 overflow-y-auto space-y-3">
             {activeTab === 'chat' ? (
-              <div className="flex flex-col h-full justify-between">
-                <div className="space-y-3 overflow-y-auto max-h-[440px]">
-                  {chatMessages.length === 0 ? (
-                    <div className="text-center text-slate-500 text-xs py-8">No messages yet. Say hello! 👋</div>
-                  ) : (
-                    chatMessages.map((msg) => (
-                      <div key={msg.id} className="space-y-1">
-                        <div className="flex items-baseline justify-between text-[10px]">
-                          <span className="font-bold text-indigo-400">{msg.participantName}</span>
-                          <span className="text-slate-500">{msg.time}</span>
-                        </div>
-                        <div className="bg-slate-950/70 border border-slate-800/80 rounded-xl p-2.5 text-xs text-slate-200">
-                          {msg.message}
-                        </div>
+              <div className="space-y-3">
+                {chatMessages.length === 0 ? (
+                  <p className="text-xs text-lavender-400/40 text-center py-12">
+                    No messages yet. Say hello to your crew!
+                  </p>
+                ) : (
+                  chatMessages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className="p-3 rounded-2xl bg-burgundy-950/80 border border-burgundy-900/50 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-bold text-rose-300">{msg.participantName}</span>
+                        <span className="text-lavender-400/40">{msg.time}</span>
                       </div>
-                    ))
-                  )}
-                </div>
-
-                <form onSubmit={handleSendMessage} className="flex gap-2 pt-3 border-t border-slate-800">
-                  <input
-                    type="text"
-                    value={messageInput}
-                    onChange={(e) => setMessageInput(e.target.value)}
-                    placeholder="Send a message..."
-                    className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
-                  />
-                  <button
-                    type="submit"
-                    className="p-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shadow-md cursor-pointer"
-                  >
-                    <Send className="w-4 h-4" />
-                  </button>
-                </form>
+                      <p className="text-lavender-100">{msg.message}</p>
+                    </div>
+                  ))
+                )}
               </div>
             ) : (
-              <div className="space-y-3">
-                {participants.map((p) => (
-                  <div key={p.id} className="flex items-center justify-between p-3 rounded-2xl bg-slate-950 border border-slate-800">
-                    <div className="flex items-center gap-3">
-                      <Avatar name={p.name} isHost={p.isHost} size="sm" />
-                      <div>
-                        <p className="font-bold text-white text-sm">{p.name}</p>
-                        <p className="text-[10px] text-indigo-400 font-semibold">{p.isHost ? 'Host (Playback Authority)' : 'Watcher'}</p>
-                      </div>
+              <div className="space-y-2">
+                {participants.length === 0 ? (
+                  <div className="flex items-center gap-3 p-3 rounded-2xl bg-burgundy-950/70 border border-burgundy-900/50">
+                    <Avatar name={currentUser.username} isHost={isHost} size="sm" />
+                    <div>
+                      <p className="text-xs font-bold text-lavender-100">{currentUser.username}</p>
+                      <span className="text-[10px] text-maroon-400 font-semibold">{isHost ? 'Host' : 'Viewer'}</span>
                     </div>
-                    <span className={`w-2 h-2 rounded-full ${p.connected ? 'bg-emerald-400' : 'bg-slate-600'}`} />
                   </div>
-                ))}
+                ) : (
+                  participants.map((p, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center justify-between p-3 rounded-2xl bg-burgundy-950/70 border border-burgundy-900/50"
+                    >
+                      <div className="flex items-center gap-3">
+                        <Avatar name={p.username || p.name} isHost={p.isHost} size="sm" />
+                        <div>
+                          <p className="text-xs font-bold text-lavender-100">{p.username || p.name}</p>
+                          <span className="text-[10px] text-maroon-400 font-semibold">
+                            {p.isHost ? 'Host (Authority)' : 'Viewer'}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" title="Connected" />
+                    </div>
+                  ))
+                )}
               </div>
             )}
           </div>
+
+          {/* Chat Quick Status Pills & Input */}
+          {activeTab === 'chat' && (
+            <div className="p-3 border-t border-burgundy-900/40 bg-burgundy-950/90 space-y-2">
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {QUICK_MESSAGES.map((qm, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      const msg: ChatMessage = {
+                        id: Math.random().toString(36).substring(2, 9),
+                        participantName: currentUser.username,
+                        message: qm,
+                        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                      };
+                      socket.emit('chat:message', { roomCode, message: msg });
+                      setChatMessages((prev) => [...prev, msg]);
+                    }}
+                    className="px-2.5 py-1 rounded-xl bg-burgundy-900/40 hover:bg-burgundy-900/80 border border-burgundy-800/40 text-[10px] font-semibold text-lavender-200 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    {qm}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={sendMessage} className="flex gap-2">
+                <input
+                  type="text"
+                  value={messageInput}
+                  onChange={(e) => setMessageInput(e.target.value)}
+                  placeholder="Type a message..."
+                  className="flex-1 px-3 py-2 rounded-xl bg-burgundy-950 border border-burgundy-900/60 text-xs text-lavender-100 placeholder-lavender-400/40 focus:outline-none focus:border-maroon-600"
+                />
+                <button
+                  type="submit"
+                  className="p-2 rounded-xl bg-gradient-to-r from-maroon-700 to-maroon-600 hover:from-maroon-600 hover:to-maroon-500 text-white shadow-md cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Authoritative Sync Telemetry Developer HUD Overlay */}
+      {/* Sync Telemetry HUD (Toggleable Debug Drawer) */}
       {showSyncHud && (
-        <div className="fixed bottom-4 left-4 z-50 bg-slate-900/95 border border-indigo-500/40 rounded-2xl p-4 shadow-2xl backdrop-blur-md text-xs space-y-2 font-mono text-slate-300 w-72">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-            <span className="font-bold text-indigo-400 flex items-center gap-1.5">
-              <Activity className="w-4 h-4" /> Sync Telemetry HUD
-            </span>
-            <button onClick={() => setShowSyncHud(false)} className="text-slate-500 hover:text-white cursor-pointer">
-              ✕
-            </button>
+        <div className="fixed bottom-4 left-4 z-50 bg-[#12010b]/95 border border-burgundy-900/80 rounded-2xl p-4 shadow-2xl backdrop-blur-md text-xs font-mono max-w-sm space-y-1.5 text-lavender-200">
+          <div className="flex items-center justify-between border-b border-burgundy-900/50 pb-1.5">
+            <span className="font-bold text-rose-300">Sync Telemetry HUD</span>
+            <span className="text-[10px] text-lavender-400/50">v{telemetry.stateVersion}</span>
           </div>
-          <div className="flex justify-between">
-            <span>State Version:</span> <strong className="text-white">v{telemetry.stateVersion || 1}</strong>
-          </div>
-          <div className="flex justify-between">
-            <span>RTT:</span> <strong className="text-white">{telemetry.rtt} ms</strong>
-          </div>
-          <div className="flex justify-between">
-            <span>Clock Offset:</span> <strong className="text-white">{telemetry.clockOffset} ms</strong>
-          </div>
-          <div className="flex justify-between">
-            <span>Playhead Drift:</span> <strong className="text-white">{telemetry.drift} ms</strong>
-          </div>
-          <div className="flex justify-between">
-            <span>Correction Mode:</span> <strong className="text-emerald-400">{telemetry.correctionMode}</strong>
-          </div>
-          <div className="flex justify-between">
-            <span>Playback Speed:</span> <strong className="text-cyan-400">{telemetry.playbackRate}x</strong>
-          </div>
-          <div className="flex justify-between">
-            <span>Target vs Local:</span> <strong className="text-slate-400">{telemetry.targetTime}s / {telemetry.currentTime}s</strong>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+            <div>RTT: <span className="text-white">{telemetry.rtt} ms</span></div>
+            <div>Clock Offset: <span className="text-white">{telemetry.clockOffset} ms</span></div>
+            <div>Drift: <span className="text-white">{telemetry.drift.toFixed(1)} ms</span></div>
+            <div>Mode: <span className="text-maroon-400 uppercase font-bold">{telemetry.correctionMode}</span></div>
+            <div>Rate: <span className="text-white">{telemetry.playbackRate.toFixed(2)}x</span></div>
+            <div>Playhead: <span className="text-white">{telemetry.currentTime.toFixed(1)}s</span></div>
           </div>
         </div>
       )}

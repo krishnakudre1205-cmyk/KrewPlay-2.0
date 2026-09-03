@@ -1,126 +1,128 @@
-import React, { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LogIn, Key } from 'lucide-react';
-import { MainLayout } from '../../components/layout/MainLayout';
-import { Avatar } from '../../components/room/Avatar';
+import { motion } from 'framer-motion';
+import { User, KeyRound, Tv, ChevronRight } from 'lucide-react';
 import { toast } from 'react-hot-toast';
-
-const AVATAR_OPTIONS = [
-  { emoji: '🍿', gradient: 'from-indigo-600 to-violet-600' },
-  { emoji: '🎬', gradient: 'from-rose-600 to-pink-600' },
-  { emoji: '🚀', gradient: 'from-cyan-600 to-blue-600' },
-  { emoji: '👾', gradient: 'from-purple-600 to-indigo-600' },
-  { emoji: '🔥', gradient: 'from-amber-600 to-orange-600' },
-  { emoji: '💎', gradient: 'from-emerald-600 to-teal-600' },
-];
 
 export default function Join() {
   const navigate = useNavigate();
+  const [name, setName] = useState('');
   const [roomCode, setRoomCode] = useState('');
-  const [username, setUsername] = useState(() => {
-    const saved = localStorage.getItem('user');
-    if (saved) {
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const session = localStorage.getItem('user');
+    if (session) {
       try {
-        return JSON.parse(saved).username || '';
+        const user = JSON.parse(session);
+        setName(user.username || '');
       } catch {
-        return '';
+        setName('');
       }
     }
-    return '';
-  });
+  }, []);
 
-  const [selectedAvatar, setSelectedAvatar] = useState(AVATAR_OPTIONS[0]);
-
-  const handleJoin = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanCode = roomCode.trim().toUpperCase();
-    if (!cleanCode) {
-      toast.error('Please enter a valid room code');
-      return;
-    }
-    if (!username.trim()) {
-      toast.error('Please enter your display name');
+  async function joinRoom() {
+    if (!name.trim() || !roomCode.trim()) {
+      toast.error('Please enter your name and room code');
       return;
     }
 
-    // Save temporary session data
-    const userSession = {
-      username: username.trim(),
-      avatar: selectedAvatar,
-    };
-    localStorage.setItem('user', JSON.stringify(userSession));
+    try {
+      setLoading(true);
+      const cleanCode = roomCode.trim().toUpperCase();
 
-    toast.success(`Joining room ${cleanCode}...`, { icon: '🍿' });
-    navigate(`/room/${cleanCode}`);
-  };
+      const session = localStorage.getItem('user');
+      const userData = session ? JSON.parse(session) : null;
+
+      localStorage.setItem(
+        'user',
+        JSON.stringify({
+          ...(userData || {}),
+          username: name.trim(),
+          id: userData?.id || `usr_${Date.now()}`,
+        }),
+      );
+
+      navigate(`/room/${cleanCode}`);
+      toast.success('Joined watch room successfully!', { icon: '🎉' });
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || 'Failed to join room');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   return (
-    <MainLayout>
-      <div className="max-w-md mx-auto px-4 py-16 space-y-8 select-none">
-        <div className="text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center text-indigo-400 mx-auto">
-            <Key className="w-6 h-6" />
+    <div className="flex-1 flex flex-col justify-center items-center px-6 py-12 relative z-10">
+      <motion.div
+        initial={{ opacity: 0, y: 30 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.6 }}
+        className="w-full max-w-md border border-burgundy-900/40 bg-gradient-to-b from-burgundy-900/35 to-burgundy-950/60 p-8 md:p-10 rounded-3xl backdrop-blur-md shadow-2xl shadow-black/60 relative overflow-hidden"
+      >
+        <div className="absolute top-0 left-0 w-full h-[2px] bg-gradient-to-r from-transparent via-lavender-500/20 to-transparent" />
+
+        <div className="text-center mb-8">
+          <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-maroon-700 to-burgundy-900 text-lavender-300 shadow-md mb-4 border border-maroon-600/30">
+            <Tv className="h-6 w-6" />
           </div>
-          <h1 className="text-3xl font-extrabold text-white tracking-tight">Join Watch Room</h1>
-          <p className="text-sm text-slate-400">Enter a 6-character room code to sync up with friends</p>
+          <h1 className="text-3xl font-extrabold tracking-tight text-lavender-50">
+            Join Watch Party
+          </h1>
+          <p className="text-sm font-light text-lavender-200/50 mt-2">
+            Enter a room code and nickname to join the synchronized stream.
+          </p>
         </div>
 
-        <form onSubmit={handleJoin} className="rounded-3xl bg-slate-900 border border-slate-800 p-6 md:p-8 space-y-6 shadow-2xl">
-          {/* Room Code Input */}
+        <div className="space-y-5">
+          {/* Nickname Field */}
           <div className="space-y-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Room Code</label>
-            <input
-              type="text"
-              value={roomCode}
-              onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
-              placeholder="e.g. AB12CD"
-              maxLength={6}
-              className="w-full px-4 py-3 rounded-2xl bg-slate-950 border border-slate-800 text-white placeholder-slate-600 text-center font-mono text-2xl font-extrabold tracking-widest focus:outline-none focus:border-indigo-500 uppercase"
-              required
-            />
+            <label className="text-xs font-semibold tracking-wider text-lavender-200/70 uppercase pl-1">
+              Your Name
+            </label>
+            <div className="relative flex items-center">
+              <User className="absolute left-4 text-lavender-400/50 h-5 w-5 pointer-events-none" />
+              <input
+                className="w-full pl-12 pr-4 py-3.5 rounded-2xl bg-burgundy-950/60 border border-burgundy-900/60 focus:border-lavender-400/60 focus:ring-2 focus:ring-lavender-400/10 text-lavender-100 placeholder-lavender-200/30 outline-none transition-all duration-300 text-sm"
+                placeholder="Enter nickname..."
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
           </div>
 
-          {/* Username Input */}
+          {/* Room Code Field */}
           <div className="space-y-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Your Display Name</label>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. MovieBuff99"
-              className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white placeholder-slate-600 text-sm font-medium focus:outline-none focus:border-indigo-500"
-              required
-            />
-          </div>
-
-          {/* Avatar Selector */}
-          <div className="space-y-2">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Select Avatar</label>
-            <div className="flex items-center justify-between gap-2 bg-slate-950 p-3 rounded-2xl border border-slate-800">
-              {AVATAR_OPTIONS.map((opt, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => setSelectedAvatar(opt)}
-                  className={`p-1.5 rounded-full transition-transform cursor-pointer ${
-                    selectedAvatar.emoji === opt.emoji ? 'scale-125 ring-2 ring-indigo-500' : 'opacity-60 hover:opacity-100'
-                  }`}
-                >
-                  <Avatar name="A" avatar={opt} size="sm" />
-                </button>
-              ))}
+            <label className="text-xs font-semibold tracking-wider text-lavender-200/70 uppercase pl-1">
+              Room Code
+            </label>
+            <div className="relative flex items-center">
+              <KeyRound className="absolute left-4 text-lavender-400/50 h-5 w-5 pointer-events-none" />
+              <input
+                className="w-full pl-12 pr-4 py-3.5 rounded-2xl bg-burgundy-950/60 border border-burgundy-900/60 focus:border-lavender-400/60 focus:ring-2 focus:ring-lavender-400/10 text-lavender-100 placeholder-lavender-200/30 outline-none transition-all duration-300 uppercase tracking-widest text-sm"
+                placeholder="ABCD12"
+                maxLength={6}
+                value={roomCode}
+                onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                onKeyDown={(e) => e.key === 'Enter' && joinRoom()}
+              />
             </div>
           </div>
 
           <button
-            type="submit"
-            className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-base shadow-lg shadow-indigo-600/30 transition-all cursor-pointer flex items-center justify-center gap-2"
+            onClick={joinRoom}
+            disabled={loading}
+            className="group w-full flex items-center justify-center gap-2 bg-gradient-to-r from-maroon-700 to-maroon-600 hover:from-maroon-600 hover:to-maroon-500 text-white font-bold py-4 rounded-2xl transition-all duration-300 hover:scale-[1.01] shadow-xl shadow-maroon-950/40 hover:shadow-maroon-850/20 disabled:opacity-50 disabled:cursor-not-allowed mt-2 cursor-pointer"
           >
-            <LogIn className="w-5 h-5" />
-            <span>Join Room</span>
+            {loading ? 'Joining...' : 'Join Watch Room'}
+            {!loading && (
+              <ChevronRight className="h-5 w-5 transition-transform group-hover:translate-x-1" />
+            )}
           </button>
-        </form>
-      </div>
-    </MainLayout>
+        </div>
+      </motion.div>
+    </div>
   );
 }

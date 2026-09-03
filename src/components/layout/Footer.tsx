@@ -1,17 +1,24 @@
-import React from 'react';
-
-export const Footer: React.FC = () => {
+export default function Footer() {
   return (
-    <footer className="border-t border-slate-900 bg-slate-950/80 py-8 px-4 text-center text-xs text-slate-500 select-none">
-      <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <span className="font-bold text-slate-300">KrewPlay 2.0</span>
-          <span>— Synchronized Cinema & True Adaptive Bitrate</span>
-        </div>
-        <div>
-          <span>₹0 Infrastructure & Scalable Streaming Architecture</span>
+    <footer className="border-t border-burgundy-900/30 bg-burgundy-950/45 py-8 text-center text-xs tracking-wider text-lavender-300/50">
+      <div className="mx-auto max-w-7xl px-6 flex flex-col md:flex-row items-center justify-between gap-4">
+        <p>© 2026 KrewPlay • Cinematic Synchronized Watch Space By Krishna Kudre</p>
+        <div className="flex gap-4">
+          <span className="hover:text-lavender-400 transition-colors duration-300 cursor-default">
+            Synchronized Playback
+          </span>
+          <span className="text-burgundy-700">•</span>
+          <span className="hover:text-lavender-400 transition-colors duration-300 cursor-default">
+            Adaptive Streaming
+          </span>
+          <span className="text-burgundy-700">•</span>
+          <span className="hover:text-lavender-400 transition-colors duration-300 cursor-default">
+            Low Latency
+          </span>
         </div>
       </div>
     </footer>
   );
-};
+}
+
+export { Footer };

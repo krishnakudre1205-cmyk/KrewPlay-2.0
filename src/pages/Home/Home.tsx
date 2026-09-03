@@ -1,32 +1,25 @@
-import { useEffect, useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { Play, Film, Users, Zap, Shield, Sparkles, PlusCircle, ArrowRight, RotateCcw, X } from 'lucide-react';
-import { MainLayout } from '../../components/layout/MainLayout';
-import { AddMovieModal } from '../../components/movie/AddMovieModal';
-import { MovieSourceConfig } from '../../types';
-import { apiClient } from '../../services/api';
+import { Link, useNavigate } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { motion } from 'framer-motion';
+import {
+  Play,
+  Tv,
+  Users,
+  MessageSquare,
+  Volume2,
+  ShieldAlert,
+  FileVideo,
+  ChevronRight,
+  X,
+} from 'lucide-react';
+import logoImg from '../../assets/logo.png';
 import { toast } from 'react-hot-toast';
 
 export default function Home() {
   const navigate = useNavigate();
   const [continueWatching, setContinueWatching] = useState<any[]>([]);
-  const [movies, setMovies] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const moviesRes = await apiClient.get('/movies');
-        setMovies(moviesRes.data || []);
-      } catch {
-        setMovies([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-
     const saved = localStorage.getItem('continueWatching');
     if (saved) {
       try {
@@ -37,248 +30,249 @@ export default function Home() {
     }
   }, []);
 
-  const handleSourceSelected = (config: MovieSourceConfig) => {
-    const roomCode = Math.random().toString(36).substring(2, 8).toUpperCase();
-    toast.success(`Created Room for ${config.title}! Code: ${roomCode}`, { icon: '🎬' });
-    navigate(`/room/${roomCode}`);
-  };
-
-  const handleCreateRoom = async (movie?: any) => {
-    if (!movie) {
-      setIsAddModalOpen(true);
+  const handleResume = (record: any) => {
+    if (record.lastRoomCode) {
+      localStorage.setItem('resume-timestamp', record.currentPosition?.toString() || '0');
+      navigate(`/room/${record.lastRoomCode}`);
       return;
     }
-
-    const userSession = localStorage.getItem('user');
-    const user = userSession ? JSON.parse(userSession) : { username: 'Host', id: 'guest' };
-
-    try {
-      const res = await apiClient.post('/rooms', {
-        hostName: user.username,
-        userId: user.id,
-        movieId: movie?.id,
-        movieName: movie?.title,
-      });
-
-      const room = res.data;
-      toast.success(`Room created! Code: ${room.code}`, { icon: '🎬' });
-      navigate(`/room/${room.code}`);
-    } catch {
-      const code = Math.random().toString(36).substring(2, 8).toUpperCase();
-      toast.success(`Room created (Dev)! Code: ${code}`, { icon: '🎬' });
-      navigate(`/room/${code}`);
-    }
+    const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+    localStorage.setItem('resume-timestamp', record.currentPosition?.toString() || '0');
+    navigate(`/room/${code}`);
   };
 
-  const removeContinueItem = (e: React.MouseEvent, id: string) => {
+  const removeContinueWatching = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     const updated = continueWatching.filter((item) => item.id !== id);
     setContinueWatching(updated);
     localStorage.setItem('continueWatching', JSON.stringify(updated));
-    toast.success('Removed from Continue Watching');
+    toast.success('Removed from Continue Watching', { icon: '🗑️' });
   };
 
+  const containerVariants = {
+    hidden: { opacity: 0 },
+    visible: {
+      opacity: 1,
+      transition: {
+        staggerChildren: 0.15,
+      },
+    },
+  };
+
+  const itemVariants = {
+    hidden: { opacity: 0, y: 30 },
+    visible: { opacity: 1, y: 0, transition: { duration: 0.8, ease: 'easeOut' as const } },
+  };
+
+  const cardVariants = {
+    hidden: { opacity: 0, scale: 0.95 },
+    visible: { opacity: 1, scale: 1, transition: { duration: 0.6, ease: 'easeOut' as const } },
+  };
+
+  const features = [
+    {
+      icon: <Tv className="text-lavender-400 h-6 w-6" />,
+      title: 'Real-Time Sync',
+      desc: "Synchronized movie streams. When the host pauses or seeks, everyone's player stays completely in lockstep.",
+    },
+    {
+      icon: <MessageSquare className="text-lavender-400 h-6 w-6" />,
+      title: 'Instant Live Chat',
+      desc: 'React to the plot twists instantly. Share emojis, quick status pills, and text messages inside the cinema room.',
+    },
+    {
+      icon: <Volume2 className="text-lavender-400 h-6 w-6" />,
+      title: 'Low-Latency Voice',
+      desc: 'Talk with your crew using our built-in low-latency audio network. Laugh and scream together as the story unfolds.',
+    },
+    {
+      icon: <ShieldAlert className="text-lavender-400 h-6 w-6" />,
+      title: 'Host Lock Rights',
+      desc: 'Ensure uninterrupted viewings. Host can lock video player controls to prevent accidental skips or interruptions.',
+    },
+  ];
+
   return (
-    <MainLayout>
-      <div className="max-w-7xl mx-auto px-4 py-8 md:px-8 space-y-12 select-none">
-        {/* Hero Section */}
-        <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-950 border border-slate-800 p-8 md:p-14 shadow-2xl">
-          <div className="absolute -right-20 -top-20 w-96 h-96 rounded-full bg-indigo-600/20 blur-3xl pointer-events-none" />
-          <div className="absolute -left-20 -bottom-20 w-96 h-96 rounded-full bg-cyan-600/20 blur-3xl pointer-events-none" />
+    <div className="flex flex-col items-center px-6 py-12 md:py-20 lg:py-24 relative z-10 w-full max-w-7xl mx-auto flex-1">
+      {/* Hero Section */}
+      <motion.div
+        variants={containerVariants}
+        initial="hidden"
+        animate="visible"
+        className="text-center max-w-4xl flex flex-col items-center mb-16 md:mb-24"
+      >
+        <motion.div variants={itemVariants} className="mb-8">
+          <img
+            src={logoImg}
+            alt="KrewPlay Logo"
+            className="h-28 md:h-36 w-auto object-contain select-none filter drop-shadow-[0_15px_30px_rgba(0,0,0,0.6)]"
+          />
+        </motion.div>
 
-          <div className="relative z-10 max-w-2xl space-y-6">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-400 text-xs font-bold uppercase tracking-wider">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>True Adaptive Bitrate Platform</span>
-            </div>
+        <motion.div
+          variants={itemVariants}
+          className="mb-4 inline-flex items-center gap-2 rounded-full border border-maroon-800/40 bg-burgundy-900/30 px-4 py-1.5 text-xs font-semibold tracking-wider text-lavender-200 uppercase"
+        >
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-maroon-500" />
+          The Ultimate Movie Room
+        </motion.div>
 
-            <h1 className="text-4xl md:text-6xl font-extrabold tracking-tight text-white leading-tight">
-              Watch Together in <span className="bg-gradient-to-r from-indigo-400 via-cyan-400 to-emerald-400 bg-clip-text text-transparent">Perfect Sync</span>
-            </h1>
+        <motion.h1
+          variants={itemVariants}
+          className="mb-8 text-5xl md:text-7xl font-black tracking-tight leading-[1.1] text-lavender-50"
+        >
+          Watch Movies
+          <span className="block mt-2 bg-gradient-to-r from-maroon-500 via-maroon-400 to-lavender-300 bg-clip-text text-transparent">
+            Together In Perfect Sync
+          </span>
+        </motion.h1>
 
-            <p className="text-slate-300 text-base md:text-lg leading-relaxed">
-              Experience seamless movie streaming with your friends. Frame-accurate server time clock synchronization, zero buffering adaptive resolution, and live voice & chat.
-            </p>
+        <motion.p
+          variants={itemVariants}
+          className="mb-12 text-lg md:text-xl text-lavender-200/70 max-w-2xl font-light leading-relaxed"
+        >
+          Stream movies with friends from anywhere in the world. Enjoy adaptive bitrate video,
+          low-latency voice, live messaging, and interactive reactions.
+        </motion.p>
 
-            <div className="flex flex-wrap items-center gap-4 pt-2">
-              <button
-                onClick={() => handleCreateRoom()}
-                className="flex items-center gap-2 px-6 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-base shadow-lg shadow-indigo-600/30 hover:scale-[1.02] active:scale-100 transition-all cursor-pointer"
-              >
-                <Play className="w-5 h-5 fill-current" />
-                <span>Host Watch Room</span>
-              </button>
+        {/* CTA Buttons */}
+        <motion.div
+          variants={itemVariants}
+          className="flex flex-col sm:flex-row gap-5 justify-center w-full sm:w-auto"
+        >
+          <Link
+            to="/host"
+            className="group relative flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-maroon-700 to-maroon-600 px-8 py-4.5 text-lg font-bold text-white transition-all duration-300 hover:from-maroon-600 hover:to-maroon-500 shadow-xl shadow-maroon-950/40 hover:shadow-maroon-700/20 hover:scale-[1.02]"
+          >
+            <Play className="h-5 w-5 fill-current" />
+            Host Watch Room
+            <div className="absolute -inset-0.5 rounded-2xl bg-lavender-400/10 opacity-0 blur group-hover:opacity-100 transition-opacity duration-300" />
+          </Link>
 
-              <Link
-                to="/join"
-                className="flex items-center gap-2 px-6 py-3.5 rounded-2xl bg-slate-800/80 hover:bg-slate-800 border border-slate-700 text-slate-200 hover:text-white font-bold text-base hover:scale-[1.02] active:scale-100 transition-all"
-              >
-                <PlusCircle className="w-5 h-5 text-cyan-400" />
-                <span>Join with Code</span>
-              </Link>
-            </div>
-          </div>
-        </section>
+          <Link
+            to="/join"
+            className="flex items-center justify-center gap-2.5 rounded-2xl border border-lavender-500/20 bg-burgundy-900/10 backdrop-blur-md px-8 py-4.5 text-lg font-semibold text-lavender-200 transition-all duration-300 hover:border-lavender-400/40 hover:bg-lavender-500/5 hover:text-lavender-50 hover:scale-[1.02]"
+          >
+            <Users className="h-5 w-5" />
+            Join Watch Party
+          </Link>
+        </motion.div>
+      </motion.div>
 
-        {/* Continue Watching Section */}
-        {continueWatching.length > 0 && (
-          <section className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xl font-extrabold text-white flex items-center gap-2">
-                <RotateCcw className="w-5 h-5 text-indigo-400" />
-                <span>Continue Watching</span>
-              </h2>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-              {continueWatching.map((item) => (
+      {/* Continue Watching Section */}
+      {continueWatching.length > 0 && (
+        <div className="w-full mb-16 text-left relative z-20">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-lavender-200/50 mb-6 flex items-center gap-1.5 pl-1">
+            <Play className="h-4 w-4 text-maroon-500 fill-current" />
+            <span>Continue Watching</span>
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+            {continueWatching.map((item) => {
+              const remainingSec = (item.duration || 0) - (item.currentPosition || 0);
+              const remainingMin = Math.max(1, Math.ceil(remainingSec / 60));
+              return (
                 <div
                   key={item.id}
-                  onClick={() => navigate(`/room/${item.roomCode || 'demo'}`)}
-                  className="group relative rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden hover:border-indigo-500/50 transition-all cursor-pointer"
+                  className="bg-burgundy-950/60 border border-burgundy-900/50 rounded-2xl overflow-hidden hover:border-maroon-700/40 hover:shadow-lg transition-all group flex flex-col justify-between"
                 >
-                  <div className="aspect-video bg-slate-950 relative flex items-center justify-center">
-                    {item.posterUrl ? (
-                      <img src={item.posterUrl} alt={item.title} className="w-full h-full object-cover" />
+                  <div className="relative aspect-video bg-black flex-shrink-0">
+                    {item.poster ? (
+                      <img
+                        src={item.poster}
+                        alt={item.movieTitle}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
                     ) : (
-                      <Film className="w-10 h-10 text-slate-700" />
+                      <div className="w-full h-full flex items-center justify-center bg-burgundy-950 text-lavender-400">
+                        <FileVideo className="h-10 w-10 opacity-30" />
+                      </div>
                     )}
-                    <div className="absolute inset-0 bg-slate-950/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                      <Play className="w-10 h-10 text-white fill-current" />
-                    </div>
+                    {/* Play Overlay */}
                     <button
-                      onClick={(e) => removeContinueItem(e, item.id)}
-                      className="absolute top-2 right-2 p-1.5 rounded-full bg-black/60 text-slate-300 hover:text-white hover:bg-black/90 transition-colors"
+                      onClick={() => handleResume(item)}
+                      className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity duration-300 cursor-pointer"
+                    >
+                      <div className="h-11 w-11 flex items-center justify-center rounded-full bg-maroon-700 text-white shadow-lg transform scale-90 group-hover:scale-100 transition-transform duration-300">
+                        <Play className="h-5 w-5 fill-current ml-0.5" />
+                      </div>
+                    </button>
+
+                    {/* Remove Button */}
+                    <button
+                      onClick={(e) => removeContinueWatching(e, item.id)}
+                      className="absolute top-2 right-2 p-1.5 rounded-full bg-black/60 text-white/70 hover:text-white hover:bg-maroon-600 opacity-0 group-hover:opacity-100 transition-all duration-300 z-10 cursor-pointer"
+                      title="Remove from list"
                     >
                       <X className="w-4 h-4" />
                     </button>
-                  </div>
 
-                  <div className="p-4 space-y-2">
-                    <h3 className="font-bold text-white text-sm truncate">{item.title}</h3>
-                    <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                    {/* Progress Bar */}
+                    <div className="absolute bottom-0 left-0 w-full h-1 bg-burgundy-900/60">
                       <div
-                        className="bg-indigo-500 h-full rounded-full"
-                        style={{ width: `${item.progress || 35}%` }}
-                      />
+                        className="bg-maroon-600 h-full"
+                        style={{ width: `${item.progressPercentage || 0}%` }}
+                      ></div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
 
-        {/* Feature Highlights Grid */}
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="p-6 rounded-2xl bg-slate-900/60 border border-slate-800/80 space-y-3">
-            <div className="w-12 h-12 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-              <Zap className="w-6 h-6" />
-            </div>
-            <h3 className="text-lg font-bold text-white">True ABR Multi-Bitrate</h3>
-            <p className="text-sm text-slate-400 leading-relaxed">
-              Seamlessly switches between 360p, 480p, 720p, and 1080p renditions based on real-time bandwidth measurements.
-            </p>
-          </div>
-
-          <div className="p-6 rounded-2xl bg-slate-900/60 border border-slate-800/80 space-y-3">
-            <div className="w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-              <Users className="w-6 h-6" />
-            </div>
-            <h3 className="text-lg font-bold text-white">Authoritative Sync Engine</h3>
-            <p className="text-sm text-slate-400 leading-relaxed">
-              Calculates server clock drift continuously. Sub-second compensation with progressive playback speed adjustments.
-            </p>
-          </div>
-
-          <div className="p-6 rounded-2xl bg-slate-900/60 border border-slate-800/80 space-y-3">
-            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-              <Shield className="w-6 h-6" />
-            </div>
-            <h3 className="text-lg font-bold text-white">₹0 Cost Infrastructure</h3>
-            <p className="text-sm text-slate-400 leading-relaxed">
-              Powered by local open-source FFmpeg, libSQL/SQLite database layers, and free-tier object storage solutions.
-            </p>
-          </div>
-        </section>
-
-        {/* Movie Library / Explore Section */}
-        <section className="space-y-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-2xl font-extrabold text-white">Featured Movies</h2>
-              <p className="text-sm text-slate-400">Select a movie to start a synchronized watch party</p>
-            </div>
-
-            <Link
-              to="/host"
-              className="inline-flex items-center gap-1.5 text-sm font-bold text-indigo-400 hover:text-indigo-300 transition-colors"
-            >
-              <span>Manage Library</span>
-              <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
-
-          {loading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 animate-pulse">
-              {[...Array(5)].map((_, i) => (
-                <div key={i} className="aspect-[2/3] bg-slate-900 rounded-2xl border border-slate-800" />
-              ))}
-            </div>
-          ) : movies.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-              {movies.map((movie) => (
-                <div
-                  key={movie.id}
-                  onClick={() => handleCreateRoom(movie)}
-                  className="group relative rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden hover:border-indigo-500/50 hover:shadow-xl hover:shadow-indigo-500/10 transition-all cursor-pointer"
-                >
-                  <div className="aspect-[2/3] bg-slate-950 relative flex items-center justify-center">
-                    {movie.posterUrl ? (
-                      <img src={movie.posterUrl} alt={movie.title} className="w-full h-full object-cover" />
-                    ) : (
-                      <Film className="w-12 h-12 text-slate-700" />
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-4">
-                      <button className="w-full py-2 rounded-xl bg-indigo-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md">
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Watch Room</span>
+                  <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
+                    <div>
+                      <h3
+                        className="text-sm font-bold text-lavender-100 truncate capitalize"
+                        title={item.movieTitle}
+                      >
+                        {(item.movieTitle || 'Untitled')
+                          .replace(/[-._]/g, ' ')
+                          .replace(/\.(mp4|mkv|avi|webm|mov)$/i, '')}
+                      </h3>
+                      <p className="text-[10px] text-lavender-300/45 font-medium mt-0.5">
+                        Last watched: {new Date(item.timestamp || Date.now()).toLocaleDateString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between mt-1 text-[11px] font-semibold">
+                      <span className="text-lavender-300/70">{remainingMin} min left</span>
+                      <button
+                        onClick={() => handleResume(item)}
+                        className="text-maroon-400 hover:text-maroon-300 flex items-center gap-0.5 cursor-pointer font-bold"
+                      >
+                        Resume
+                        <ChevronRight className="h-3 w-3" />
                       </button>
                     </div>
                   </div>
-
-                  <div className="p-3">
-                    <h3 className="font-bold text-white text-sm truncate">{movie.title}</h3>
-                    <p className="text-xs text-slate-500 truncate">{movie.description || '1080p ABR Ready'}</p>
-                  </div>
                 </div>
-              ))}
-            </div>
-          ) : (
-            <div className="p-12 text-center rounded-3xl bg-slate-900/40 border border-slate-800 space-y-4">
-              <Film className="w-12 h-12 text-slate-600 mx-auto" />
-              <div className="space-y-1">
-                <h3 className="text-lg font-bold text-white">No Movies Uploaded Yet</h3>
-                <p className="text-sm text-slate-400">Upload your first movie to your personal library to get started.</p>
-              </div>
-              <Link
-                to="/host"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-md transition-all"
-              >
-                <PlusCircle className="w-4 h-4" />
-                <span>Upload Movie to Library</span>
-              </Link>
-            </div>
-          )}
-        </section>
-      </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
-      {/* Add Movie Modal */}
-      <AddMovieModal
-        isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
-        onSelectSource={handleSourceSelected}
-      />
-    </MainLayout>
+      {/* Feature Section */}
+      <motion.div
+        variants={containerVariants}
+        initial="hidden"
+        whileInView="visible"
+        viewport={{ once: true, margin: '-100px' }}
+        className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 w-full"
+      >
+        {features.map((feat, idx) => (
+          <motion.div
+            key={idx}
+            variants={cardVariants}
+            whileHover={{ y: -8, transition: { duration: 0.3 } }}
+            className="relative overflow-hidden rounded-2xl border border-burgundy-900/40 bg-gradient-to-b from-burgundy-900/20 to-burgundy-950/40 p-6 md:p-8 backdrop-blur-sm"
+          >
+            <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-lavender-400/10 to-transparent" />
+
+            <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-xl bg-maroon-950/80 border border-maroon-900/30 text-lavender-300 shadow-inner">
+              {feat.icon}
+            </div>
+
+            <h3 className="mb-3 text-lg font-bold tracking-wide text-lavender-100">{feat.title}</h3>
+            <p className="text-sm font-light leading-relaxed text-lavender-200/50">{feat.desc}</p>
+          </motion.div>
+        ))}
+      </motion.div>
+    </div>
   );
 }
