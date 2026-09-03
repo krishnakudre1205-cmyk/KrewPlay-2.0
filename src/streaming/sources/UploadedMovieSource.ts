@@ -3,10 +3,21 @@ import { MovieRendition } from '../../types';
 
 export class UploadedMovieSource extends BaseMovieSource {
   private videoUrl: string;
+  private manifestUrl: string | null;
+  private processingStatus: string;
 
-  constructor(id: string, title: string, videoUrl: string, renditions: MovieRendition[] = []) {
+  constructor(
+    id: string,
+    title: string,
+    videoUrl: string,
+    manifestUrl: string | null = null,
+    processingStatus: string = 'ready_original_only',
+    renditions: MovieRendition[] = []
+  ) {
     super(id, title, 'upload');
     this.videoUrl = videoUrl;
+    this.manifestUrl = manifestUrl;
+    this.processingStatus = processingStatus;
     this.renditions = renditions;
 
     if (this.renditions.length === 0) {
@@ -21,6 +32,18 @@ export class UploadedMovieSource extends BaseMovieSource {
   }
 
   public getInitialPlayableUrl(): string {
-    return this.videoUrl;
+    return (this.isAdaptiveReady() && this.manifestUrl) ? this.manifestUrl : this.videoUrl;
+  }
+
+  public getManifestUrl(): string | null {
+    return this.manifestUrl;
+  }
+
+  public getProcessingStatus(): string {
+    return this.processingStatus;
+  }
+
+  public isAdaptiveReady(): boolean {
+    return this.processingStatus === 'ready_adaptive' && !!this.manifestUrl;
   }
 }

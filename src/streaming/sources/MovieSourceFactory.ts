@@ -12,6 +12,8 @@ export class MovieSourceFactory {
           config.id,
           config.title,
           config.sourceUrl || '',
+          config.manifestUrl || null,
+          config.processingStatus || 'ready_original_only',
           config.renditions || []
         );
 

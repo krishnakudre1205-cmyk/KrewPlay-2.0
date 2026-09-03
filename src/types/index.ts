@@ -19,11 +19,20 @@ export interface MovieRendition {
   url: string;
 }
 
+export type ProcessingStatus =
+  | 'uploaded'
+  | 'processing'
+  | 'ready_adaptive'
+  | 'ready_original_only'
+  | 'processing_failed';
+
 export interface MovieSourceConfig {
   id: string;
   title: string;
   sourceType: MovieSourceType;
   sourceUrl?: string;
+  manifestUrl?: string;
+  processingStatus?: ProcessingStatus;
   localFile?: File;
   posterUrl?: string;
   renditions?: MovieRendition[];
@@ -36,11 +45,12 @@ export interface Movie {
   duration?: number;
   posterUrl?: string;
   videoUrl: string;
+  manifestUrl?: string;
   sourceType?: MovieSourceType;
   sourceUrl?: string;
   localFile?: File;
   isProcessing?: boolean;
-  processingStatus?: 'uploaded' | 'validating' | 'processing' | 'ready' | 'failed';
+  processingStatus?: ProcessingStatus;
   processingProgress?: number;
   renditions?: MovieRendition[];
   audioTracks?: { index: number; language?: string; title?: string; codec?: string }[];
