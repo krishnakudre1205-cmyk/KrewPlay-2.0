@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Upload, Film, Trash2, Play, HardDrive, RefreshCw } from 'lucide-react';
+import { Upload, Film, Trash2, Play, HardDrive, RefreshCw, PlusCircle } from 'lucide-react';
 import { MainLayout } from '../../components/layout/MainLayout';
+import { AddMovieModal } from '../../components/movie/AddMovieModal';
 import { apiClient } from '../../services/api';
 import { toast } from 'react-hot-toast';
 
@@ -11,6 +12,7 @@ export default function Host() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   // Form State
   const [title, setTitle] = useState('');
@@ -118,14 +120,26 @@ export default function Host() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-6">
           <div>
             <h1 className="text-3xl font-extrabold text-white tracking-tight">My Movie Library</h1>
-            <p className="text-slate-400 text-sm mt-1">Manage your video catalog, upload files, and trigger ABR processing</p>
+            <p className="text-slate-400 text-sm mt-1">Manage your video catalog across Upload, URL, and Local File modes</p>
           </div>
 
-          <div className="flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-2xl px-4 py-2 text-xs font-semibold text-slate-300">
-            <HardDrive className="w-4 h-4 text-indigo-400" />
-            <span>Storage Driver: <strong className="text-white">Local / S3 Free Tier</strong></span>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setIsAddModalOpen(true)}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-lg shadow-indigo-600/30 transition-all cursor-pointer"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>+ Add Movie</span>
+            </button>
+
+            <div className="hidden sm:flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-2xl px-4 py-2 text-xs font-semibold text-slate-300">
+              <HardDrive className="w-4 h-4 text-indigo-400" />
+              <span>Storage Driver: <strong className="text-white">Local / S3 Free Tier</strong></span>
+            </div>
           </div>
         </div>
+
+        <AddMovieModal isOpen={isAddModalOpen} onClose={() => setIsAddModalOpen(false)} />
 
         {/* Upload Form */}
         <div className="rounded-3xl bg-slate-900 border border-slate-800 p-6 md:p-8 space-y-6 shadow-xl">

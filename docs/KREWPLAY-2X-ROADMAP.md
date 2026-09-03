@@ -1,7 +1,7 @@
 # KrewPlay 2.0 Phased Roadmap
 
 ## Implementation Strategy
-KrewPlay 2.0 will be built systematically across **18 distinct phases (Phase 0 to Phase 17)**. Each phase must be fully verified, linted, tested, and documented before proceeding to the next.
+KrewPlay 2.0 is built systematically across **18 distinct phases (Phase 0 to Phase 17)**. Each phase must be fully verified, linted, tested, and documented before proceeding.
 
 ---
 
@@ -23,16 +23,18 @@ KrewPlay 2.0 will be built systematically across **18 distinct phases (Phase 0 t
 - Recreate KrewPlay 1.x visual design system (dark slate theme, glassmorphism, accent colors, typography).
 - Build layout shell: Navbar, Sidebar, Footer, Base Modal, Dropdowns, Toast System.
 - Recreate page UI shells: Home, Host, Join, Room, Login, Account.
+- **Update**: Implement `+ ADD MOVIE` source-selection UI modal (Upload Movie, Paste Video URL, Play Local File).
 
 ### Phase 3: Authentication & User Management
 - Implement JWT authentication backend service and password hashing (`bcryptjs`).
 - Protected API routes & frontend Auth Provider context (`useAuth`).
 - User profile, login, registration, and session persistence.
 
-### Phase 4: Movie Library & Upload Pipeline
+### Phase 4: Multi-Source Movie Ingestion Pipeline
+- Implement `MovieSource` abstraction layer (`UploadedMovieSource`, `RemoteUrlSource`, `LocalFileSource`).
 - Recreate My Library UI, upload dropzone, upload progress indicator.
 - Implement server Multer upload handling with file type/size validation.
-- Movie metadata management (title, description, poster, audio/subtitle tracks).
+- Implement URL paste parser and Local File picker handlers.
 
 ### Phase 5: Storage & Database Abstraction
 - Implement Database Repository layer (`UserRepo`, `MovieRepo`, `RoomRepo`) targeting SQLite/libSQL.
@@ -40,12 +42,13 @@ KrewPlay 2.0 will be built systematically across **18 distinct phases (Phase 0 t
 - Signed/authorized URL generator for video stream access.
 
 ### Phase 6: Video Processing Pipeline
-- Build asynchronous background worker for video ingestion.
+- Build asynchronous server background worker for uploaded videos.
 - Implement open-source FFmpeg CLI executor to extract metadata and build multi-representation renditions (360p, 480p, 720p, 1080p).
 - Track job statuses (`uploaded` → `validating` → `processing` → `ready` → `failed`).
 
-### Phase 7: Adaptive Streaming & ABR Engine
-- Build `AbrController`, `BufferController`, and `ThroughputEstimator`.
+### Phase 7: Adaptive Streaming & Multi-Source ABR Engine
+- Build shared `AbrController`, `BufferController`, and `ThroughputEstimator`.
+- Implement `LocalRenditionBuilder` for progressive background local file ABR (instant Blob playback with WASM/MSE background renditions).
 - Implement DASH/MSE manifest player component with auto and manual quality selection.
 - Implement clean HTTP 206 Range fallback mode.
 
@@ -68,22 +71,22 @@ KrewPlay 2.0 will be built systematically across **18 distinct phases (Phase 0 t
 - Microphone permission handling, mute/unmute toggle, speaking indicators, connection state recovery.
 
 ### Phase 12: Continue Watching & Notifications
-- Track user watch progress per movie.
+- Track user watch progress per movie across all 3 source modes.
 - "Continue Watching" row on Home page.
 - In-app notification system.
 
 ### Phase 13: Mobile & Capacitor Integration
 - Configure Capacitor Android build.
 - Optimize touch controls, responsive mobile room UI, full-screen orientation handling.
+- Mobile local file picker integration and memory-safe direct local playback fallback.
 
 ### Phase 14: Security Hardening
 - Helmet headers, CORS policies, strict input validation (Zod schemas), socket payload security checks.
 - Prevent secret leakage, setup `.env.example`.
 
 ### Phase 15: Testing & Performance Optimization
-- Write unit tests for ABR engine, sync math, auth service, and room socket handlers.
-- Simulated ABR network stress tests.
-- Performance optimization (React re-render reduction, memory cleanup).
+- Write unit tests for ABR engine, local file source resolution, sync math, auth service, and room socket handlers.
+- Simulated ABR network stress tests and local file playback memory profiling.
 
 ### Phase 16: CI/CD Pipeline
 - Configure GitHub Actions workflow running lint, format check, TypeScript check, unit tests, and production build verification.

@@ -1,3 +1,25 @@
+export type MovieSourceType = 'upload' | 'url' | 'local' | 'cloud' | 'p2p';
+
+export interface MovieRendition {
+  resolution: '360p' | '480p' | '720p' | '1080p';
+  bitrate: number;
+  width: number;
+  height: number;
+  manifestUrl: string;
+}
+
+export interface MovieSourceConfig {
+  id: string;
+  type: MovieSourceType;
+  title: string;
+  description?: string;
+  videoUrl?: string;
+  localFile?: File;
+  posterUrl?: string;
+  renditions?: MovieRendition[];
+  fileSize?: number;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -9,14 +31,6 @@ export interface User {
   createdAt?: string;
 }
 
-export interface MovieRendition {
-  resolution: '360p' | '480p' | '720p' | '1080p';
-  bitrate: number;
-  width: number;
-  height: number;
-  manifestUrl: string;
-}
-
 export interface Movie {
   id: string;
   title: string;
@@ -24,6 +38,7 @@ export interface Movie {
   duration?: number;
   posterUrl?: string;
   videoUrl: string;
+  sourceType: MovieSourceType;
   isProcessing?: boolean;
   processingStatus?: 'uploaded' | 'validating' | 'processing' | 'ready' | 'failed';
   processingProgress?: number;
@@ -51,6 +66,7 @@ export interface RoomData {
   movieId?: string;
   movieName?: string;
   movieUrl?: string;
+  sourceType?: MovieSourceType;
   isLocked?: boolean;
   selectedAudioTrackIndex?: number;
   selectedSubtitleTrackIndex?: number;

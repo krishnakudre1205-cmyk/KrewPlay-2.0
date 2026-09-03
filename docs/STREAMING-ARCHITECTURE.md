@@ -1,85 +1,66 @@
-# KrewPlay 2.0 Streaming Architecture & ABR Engine
+# KrewPlay 2.0 Streaming Architecture & Multi-Source ABR Engine
 
 ## Overview
-Streaming in KrewPlay 2.0 replaces single-file HTTP Range playback with **True Adaptive Bitrate (ABR)** streaming via open standards (MPEG-DASH / MSE with HLS compatibility) supported by a clean HTTP 206 single-file fallback.
+Streaming in KrewPlay 2.0 provides **True Adaptive Bitrate (ABR)** across **Three Primary Movie Source Modes**:
+1. **Uploaded Movie**: Server-transcoded multi-representation manifest streaming (DASH/MSE).
+2. **Paste Video URL**: Direct HTTP Range streaming or manifest stream.
+3. **Play Local File**: **Instant local playback** with progressive background local rendition generation.
 
 ---
 
-## 1. Video Processing & Multi-Representation Ladder
+## 1. Multi-Source Pipeline & Abstraction Layer
 
-### Ingestion & Processing Pipeline
 ```
-[ Video File Upload ]
-        │
-        ▼
-[ Metadata Extraction ] ── (Resolution, FPS, Bitrate, Codec, Audio Tracks)
-        │
-        ▼
-[ Representation Ladder Selection ]
-  (Generates ONLY renditions at or below source resolution)
-        │
-        ├── 1080p (FHD): 1920x1080 @ 4.5 Mbps  (if source >= 1080p)
-        ├── 720p  (HD) : 1280x720  @ 2.5 Mbps  (if source >= 720p)
-        ├── 480p  (SD) : 854x480   @ 1.2 Mbps  (if source >= 480p)
-        └── 360p  (LD) : 640x360   @ 600 Kbps  (Always generated)
-        │
-        ▼
-[ Asynchronous FFmpeg Batch Job ] ── (Static chunked segments + Manifest generation)
-        │
-        ▼
-[ Storage Upload & Movie Status READY ]
+                     ┌───────────────────────────────┐
+                     │    MovieSource Interface      │
+                     └───────────────┬───────────────┘
+                                     │
+         ┌───────────────────────────┼───────────────────────────┐
+         ▼                           ▼                           ▼
+[ UploadedMovieSource ]     [ RemoteUrlSource ]         [ LocalFileSource ]
+- Server FFmpeg Job         - HTTP Range / CORS Stream   - Local File / OPFS
+- DASH / MSE Manifest       - Single or Multi-res       - Instant Blob Playback
+- 360p–1080p Ladder         - Direct Range Playback     - Background Local ABR
+         │                           │                           │
+         └───────────────────────────┼───────────────────────────┘
+                                     │
+                                     ▼
+                     ┌───────────────────────────────┐
+                     │       Unified ABR Engine      │
+                     │  (Shared across all sources)  │
+                     └───────────────────────────────┘
 ```
 
 ---
 
-## 2. ABR Decision Engine (`AbrController`)
+## 2. Local File Progressive ABR Engine (`LocalRenditionBuilder`)
 
-The `AbrController` monitors network conditions and buffer levels to dynamically select the optimal video quality representation.
+### Technical Concept:
+When a user selects **Play Local File**:
+1. **Immediate Playback (0s Delay)**: The player creates a local Blob URL (`URL.createObjectURL(file)`) and starts playback instantly using the original video representation.
+2. **Progressive Background Rendition Preparation**:
+   - In compatible browser environments (Chrome/Edge desktop), a background WebWorker runs an in-browser WebAssembly FFmpeg transcoder (`@ffmpeg/ffmpeg` / WebCodecs).
+   - Renditions are built incrementally: **360p** $\rightarrow$ **480p** $\rightarrow$ **720p** $\rightarrow$ **1080p**.
+   - As each rendition finishes, it registers with the local MSE `MediaSource` manifest.
+3. **Dynamic Quality Switch**:
+   - Once renditions become available, the shared `AbrController` begins monitoring local buffer and decoding performance, dynamically upgrading or downgrading quality.
 
-### Inputs Measured Continuously:
-- **Measured Throughput**: Exponential Moving Average (EMA) of segment download speeds ($Mbps$).
-- **Buffer Occupancy**: Current seconds of decoded video in the `SourceBuffer`.
-- **Frame Drop Rate**: Ratio of dropped frames to total rendered frames (where supported by `HTMLVideoElement`).
-- **Network Stability**: Variance of download speed over the last 5 segments.
-
-### Quality Switch Algorithm & Hysteresis:
-```
-                      ┌──────────────────────┐
-                      │    Current Quality   │
-                      └──────────┬───────────┘
-                                 │
-           ┌─────────────────────┴─────────────────────┐
-           ▼                                           ▼
-[ Network Degradation ]                     [ Network Improvement ]
-- Buffer < 5s OR                            - Buffer > 15s AND
-- Throughput < Current Bitrate              - Throughput > 1.4x Next Bitrate AND
-         │                                  - Cooldown (10s) elapsed
-         ▼                                             │
-[ IMMEDIATE DOWN-SWITCH ]                              ▼
- (Select 360p/480p)                         [ CAUTIOUS UP-SWITCH ]
-                                             (Increment quality by 1 step)
-```
-
-### Protection Against Oscillation (Hysteresis):
-- Up-switching requires measured throughput to exceed the target bitrate by a safety margin of **$40\%$ ($1.4\times$)**.
-- Up-switching enforces a **10-second cooldown** timer between resolution upgrades.
-- Down-switching is **immediate** when buffer occupancy falls below **5 seconds** or segment request fails.
+### Memory & CPU Management Rules:
+- **No Server Upload**: Local video files are NEVER uploaded to KrewPlay server storage just to enable ABR.
+- **CPU Throttling**: Local WASM transcoding runs at `idle` priority in a dedicated WebWorker to prevent UI freezing or video stuttering.
+- **Graceful Fallback**: If device memory/CPU usage exceeds thresholds or WebAssembly is unsupported (e.g. mobile Safari / low-spec Android), the player gracefully locks to **Original Quality Local Playback** with clear UI status (`Local Original (Single Representation)`).
 
 ---
 
-## 3. Buffer Management (`BufferController`)
+## 3. Shared ABR Decision Engine (`AbrController`)
 
-- **Target Buffer**: 20 seconds ahead of current playhead.
-- **Max Buffer**: 45 seconds to prevent excessive RAM/storage usage.
-- **Starvation Recovery**: Automatically switches to lowest rendition (360p) and pauses playback briefly to fill 3 seconds of buffer before resuming.
+The `AbrController` is source-agnostic and enforces consistent quality selection logic:
 
----
+### Measured Metrics:
+- **Throughput / Read Speed**: Segment download rate (for Remote/Server) or local disk read speed (for Local File).
+- **Buffer Occupancy**: Current seconds of decoded video in `SourceBuffer`.
+- **Frame Drop Rate**: Rendered vs dropped frame count from `video.getVideoPlaybackQuality()`.
 
-## 4. Fallback Architecture (`StreamingService`)
-
-```
-StreamingService
-  ├── AdaptiveStream (DASH/MSE / Multi-rendition) ── Primary ABR
-  └── RangeFallback  (HTTP 206 Single File MP4)  ── Legacy / Direct Playback Fallback
-```
-- If manifest parsing fails or browser lacks MSE support, the player seamlessly falls back to HTTP Range single-file playback.
+### Switching Rules & Hysteresis:
+- **Down-Switch**: Immediate when buffer occupancy $< 5\text{ seconds}$ or frame drop rate $> 15\%$.
+- **Up-Switch**: Enforces **10-second cooldown** and requires throughput to exceed target rendition bitrate by **$40\%$ ($1.4\times$)**.

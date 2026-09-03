@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Play, Film, Users, Zap, Shield, Sparkles, PlusCircle, ArrowRight, RotateCcw, X } from 'lucide-react';
+import { Play, Film, Users, Zap, Shield, Sparkles, PlusCircle, ArrowRight, RotateCcw, X, Plus } from 'lucide-react';
 import { MainLayout } from '../../components/layout/MainLayout';
+import { AddMovieModal } from '../../components/movie/AddMovieModal';
 import { apiClient } from '../../services/api';
 import { toast } from 'react-hot-toast';
 
@@ -10,6 +11,7 @@ export default function Home() {
   const [continueWatching, setContinueWatching] = useState<any[]>([]);
   const [movies, setMovies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -96,10 +98,18 @@ export default function Home() {
 
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <button
-                onClick={() => handleCreateRoom()}
+                onClick={() => setIsAddModalOpen(true)}
                 className="flex items-center gap-2 px-6 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-base shadow-lg shadow-indigo-600/30 hover:scale-[1.02] active:scale-100 transition-all cursor-pointer"
               >
-                <Play className="w-5 h-5 fill-current" />
+                <Plus className="w-5 h-5" />
+                <span>+ Add Movie</span>
+              </button>
+
+              <button
+                onClick={() => handleCreateRoom()}
+                className="flex items-center gap-2 px-6 py-3.5 rounded-2xl bg-slate-800/80 hover:bg-slate-800 border border-slate-700 text-slate-200 hover:text-white font-bold text-base hover:scale-[1.02] active:scale-100 transition-all cursor-pointer"
+              >
+                <Play className="w-5 h-5 fill-current text-indigo-400" />
                 <span>Host Watch Room</span>
               </button>
 
@@ -113,6 +123,8 @@ export default function Home() {
             </div>
           </div>
         </section>
+
+        <AddMovieModal isOpen={isAddModalOpen} onClose={() => setIsAddModalOpen(false)} />
 
         {/* Continue Watching Section */}
         {continueWatching.length > 0 && (

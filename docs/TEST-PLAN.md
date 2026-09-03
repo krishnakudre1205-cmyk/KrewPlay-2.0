@@ -1,7 +1,7 @@
 # KrewPlay 2.0 Test Plan
 
 ## Overview
-Quality assurance in KrewPlay 2.0 relies on automated unit testing, component testing, socket simulation testing, network condition ABR testing, and manual cross-device validation.
+Quality assurance in KrewPlay 2.0 relies on automated unit testing, component testing, socket simulation testing, network condition ABR testing, multi-source movie resolution testing, and manual cross-device validation.
 
 ---
 
@@ -14,16 +14,23 @@ Quality assurance in KrewPlay 2.0 relies on automated unit testing, component te
 - **Streaming Endpoints**: Manifest requests, HTTP 206 range chunk responses, valid content-type headers.
 
 ### 1.2 Frontend Unit & Logic Tests (Vitest / React Testing Library)
+- **`MovieSource` Resolution**: Source selection (`UploadedMovieSource`, `RemoteUrlSource`, `LocalFileSource`).
 - **`ClockSync` Engine**: Ping/pong offset calculations, RTT outlier filtering, clock drift math.
 - **`DriftController` Logic**: Speed adjustments based on drift thresholds ($<250$ms, $250-500$ms, $500-2000$ms, $>2000$ms).
-- **`AbrController` Logic**: Quality selection decisions based on simulated throughput and buffer levels.
+- **`AbrController` Logic**: Quality selection decisions based on simulated throughput, buffer levels, and local WASM rendition availability.
 
 ---
 
-## 2. Simulated ABR Test Scenarios
+## 2. Multi-Source & ABR Test Scenarios
 
-The ABR engine must pass 10 specific test scenarios under simulated network throttling:
+### 2.1 Movie Source Mode Test Scenarios
+1. **Source Mode 1 (Upload Movie)**: Uploads MP4 to server library $\rightarrow$ Async FFmpeg generates renditions $\rightarrow$ Plays ABR DASH stream.
+2. **Source Mode 2 (Paste Video URL)**: Pastes external direct MP4 URL $\rightarrow$ Validates CORS/range headers $\rightarrow$ Plays instant HTTP 206 Range stream.
+3. **Source Mode 3 (Play Local File - Instant Playback)**: Selects local 4K file $\rightarrow$ Starts playback **instantly (0s delay)** using local Blob URL.
+4. **Source Mode 3 (Play Local File - Background ABR)**: Background WASM worker builds 720p/480p renditions $\rightarrow$ Shared `AbrController` dynamically switches resolution without playback interruption.
+5. **Source Mode 3 (Play Local File - Low-Memory Fallback)**: On memory-constrained devices, player locks to Original Local Quality without crash or stuttering.
 
+### 2.2 Simulated ABR Network & System Test Scenarios
 1. **Fast Network ($>10\text{ Mbps}$)** $\rightarrow$ Selects highest rendition (1080p).
 2. **Medium Network ($3\text{ Mbps}$)** $\rightarrow$ Selects medium rendition (720p).
 3. **Poor Network ($800\text{ Kbps}$)** $\rightarrow$ Downgrades to 480p/360p before buffer starvation occurs.
@@ -39,6 +46,6 @@ The ABR engine must pass 10 specific test scenarios under simulated network thro
 
 ## 3. Manual & Cross-Platform Verification
 
-- **Desktop Chrome / Firefox / Safari**: Multi-tab synchronization test (Host + 3 Watchers).
-- **Mobile Android (Capacitor)**: Touch gesture controls, portrait/landscape rotation, WebRTC voice microphone permissions.
-- **Visual Design Audit**: 1:1 visual match check against KrewPlay 1.x reference screens.
+- **Desktop Chrome / Firefox / Edge**: Multi-tab synchronization test (Host + 3 Watchers) across Uploaded, URL, and Local file sources.
+- **Mobile Android (Capacitor)**: Touch gesture controls, portrait/landscape rotation, WebRTC voice microphone permissions, local Android file picker.
+- **Visual Design Audit**: 1:1 visual match check against KrewPlay 1.x reference screens + new `+ ADD MOVIE` source selector.

@@ -1,7 +1,7 @@
 # KrewPlay 2.0 Technical Architecture
 
 ## Overview
-KrewPlay 2.0 is a clean-slate rebuild of KrewPlay 1.x designed for maximum reliability, true adaptive bitrate streaming, rock-solid room synchronization, modular code architecture, zero-cost operations, and complete cross-platform support (Desktop Web & Capacitor Android).
+KrewPlay 2.0 is a clean-slate rebuild of KrewPlay 1.x designed for maximum reliability, true adaptive bitrate streaming across multiple movie sources, rock-solid room synchronization, modular code architecture, zero-cost operations, and complete cross-platform support (Desktop Web & Capacitor Android).
 
 ---
 
@@ -12,6 +12,11 @@ KrewPlay 2.0 is a clean-slate rebuild of KrewPlay 1.x designed for maximum relia
              │
       ┌──────┴──────────────────────────┐
       │  Frontend (React 19 + Vite + TS) │
+      │                                 │
+      │  MovieSource Abstraction Layer  │
+      │   ├── UploadedMovieSource       │
+      │   ├── RemoteUrlSource           │
+      │   └── LocalFileSource           │
       └──────┬──────────────────┬───────┘
              │ HTTP / REST      │ Socket.IO / WebSockets
              ▼                  ▼
@@ -28,67 +33,133 @@ KrewPlay 2.0 is a clean-slate rebuild of KrewPlay 1.x designed for maximum relia
 
 ---
 
-## 2. Directory Layout & Layered Design
+## 2. Movie Source Abstraction Architecture
 
-### Frontend (`E:\KrewPlay-2.0\src\`)
+KrewPlay 2.0 unifies video playback across **Three Primary Movie Source Modes** (with future extension points):
+
+```
+MovieSource (Interface)
+  ├── UploadedMovieSource         (Stored on KrewPlay server/S3 with pre-generated ABR)
+  ├── RemoteUrlSource             (External direct MP4 or CORS HTTP stream)
+  └── LocalFileSource             (Local file from user disk / File System API)
+  │
+  ├── [Future Extension] CloudImportSource
+  └── [Future Extension] P2pLocalWatchSource
+```
+
+### Source Mode Breakdown
+
+| Source Mode | Ingestion Flow | Immediate Playback | ABR Support | Storage Impact |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Upload Movie** | File uploaded to KrewPlay server/storage | Instant once validated | Full ABR via server FFmpeg renditions (360p–1080p) | Server/S3 Storage |
+| **2. Paste Video URL** | Direct URL input | Instant HTTP Range stream | Single representation fallback or Manifest ABR | ₹0 Server Storage |
+| **3. Play Local File** | Selected via File System / HTML File Picker | **INSTANT** (Original local Blob URL) | **Progressive Local ABR** (In-browser WebAssembly FFmpeg / MSE chunking) | Local OPFS / IndexedDB cache only (NO server upload) |
+| *Cloud Import (Future)* | OAuth Cloud Storage fetch | Streamed via proxy | Server-assisted ABR | Temporary Server Cache |
+| *P2P Watch (Future)* | WebRTC data channel chunking | Chunk-buffered | P2P ABR segment distribution | Local RAM / IndexedDB |
+
+---
+
+## 3. Unified Streaming & ABR Engine Architecture
+
+To avoid duplicating ABR logic across source modes, KrewPlay 2.0 uses a single shared streaming engine:
+
+```
+StreamingEngine
+  ├── AdaptiveRepresentationSource   (Multi-rendition ABR via DASH / MSE)
+  └── SingleRepresentationFallback  (Direct HTTP 206 Range / Local Blob)
+
+AbrEngine (Shared Single Instance)
+  ├── ThroughputEstimator    (Calculates network/disk read throughput)
+  ├── AbrController          (Hysteresis-driven 10s cooldown quality switcher)
+  ├── BufferController       (15s–30s buffer target and starvation recovery)
+  ├── QualitySelector        (Auto ABR vs manual resolution lock)
+  └── RecoveryController     (Segment retry & graceful single-representation fallback)
+```
+
+---
+
+## 4. Local File Progressive ABR Pipeline
+
+For `Play Local File`, the user experience is designed for **instant playback with background rendition building**:
+
+```
+[ User Selects Local Video File ]
+               │
+               ▼
+[ Immediate Original Playback ] ── (Blob URL / FileReader MSE, 0s delay)
+               │
+               ▼ (Background Task)
+[ WebWorker / FFmpeg.wasm Local Transcoder ]
+               │
+               ├── Builds 360p rendition   ──► Registered in Local Manifest
+               ├── Builds 480p rendition   ──► Registered in Local Manifest
+               ├── Builds 720p rendition   ──► Registered in Local Manifest
+               └── Builds 1080p rendition  ──► Registered in Local Manifest
+               │
+               ▼
+[ Seamless ABR Quality Switcher Activated ]
+```
+
+### Safety & Graceful Degradation Rules:
+1. **Zero Waiting**: Playback begins immediately using the file's original representation.
+2. **No Server Upload**: Local file renditions are stored in browser origin memory (Origin Private File System / IndexedDB).
+3. **Graceful Fallback**: If browser WebAssembly FFmpeg is unsupported or constrained by device memory/CPU, KrewPlay gracefully locks to **Original Quality (Direct Local Playback)** with clear UI feedback.
+
+---
+
+## 5. UI Add Movie UX Flow
+
+The **Add Movie Modal / Action** provides a clean sub-menu:
+
+```
++ ADD MOVIE
+    ├── Upload Movie       (Select file -> Upload to server library)
+    ├── Paste Video URL    (Paste direct MP4 / HLS / DASH URL)
+    └── Play Local File    (Select local file on device -> Instant Playback)
+```
+
+---
+
+## 6. Directory Layout & Layered Design
+
+### Frontend (`src/`)
 ```
 src/
-├── app/                  # Application initialization & global providers
-├── assets/               # Static assets (images, icons, fonts)
-├── components/           # Reusable UI components
-│   ├── common/           # Buttons, Inputs, Modals, Loading Spinners
+├── app/                  # Application initialization & providers
+├── assets/               # Static icons, logos, stylesheets
+├── components/           # UI components
+│   ├── common/           # Buttons, Modals, AddMovieModal
 │   ├── layout/           # Navbar, Sidebar, Footer, Layout wrapper
-│   ├── movie/            # Movie Card, Movie Grid, Upload Dropzone
-│   ├── player/           # Theater Player, Controls Overlay, Quality Selector, HUD
-│   └── room/             # TopBar, Chat Panel, Voice Bar, Theme Overlay, Reaction Canvas
-├── config/               # App configuration, theme tokens, API endpoints
-├── hooks/                # Custom React hooks (useAuth, useSync, useAbr, useRoom)
+│   ├── movie/            # MovieCard, MovieGrid, SourceSelector, UploadDropzone
+│   ├── player/           # Theater Player, Controls, QualitySelector, HUD
+│   └── room/             # TopBar, ChatPanel, VoiceBar, ThemeParticles
+├── config/               # API endpoints, themes, feature flags
+├── hooks/                # Custom React hooks (useAuth, useSync, useAbr, useMovieSource)
 ├── pages/                # Top-level page views (Home, Host, Join, Room, Login, Account)
-├── services/             # API client, Storage client, WebRTC voice service
-├── sockets/              # Socket.IO client event emitters and listeners
-├── state/                # Global UI and session state management
-├── streaming/            # Adaptive Bitrate Engine (AbrController, BufferController, ManifestParser)
-├── sync/                 # Synchronizer (ClockSync, DriftController, Telemetry)
+├── services/             # API client, Storage client, WebRTC voice
+├── sockets/              # Socket.IO client event emitters
+├── streaming/            # Adaptive Bitrate Engine
+│   ├── sources/          # MovieSource, UploadedSource, RemoteUrlSource, LocalFileSource
+│   ├── AbrController.ts
+│   ├── BufferController.ts
+│   ├── LocalRenditionBuilder.ts  (WebAssembly FFmpeg background worker)
+│   └── ThroughputEstimator.ts
+├── sync/                 # ClockSync, DriftController, SyncTelemetry
 ├── types/                # TypeScript interfaces and type declarations
-└── utils/                # Helper utilities (formatters, math, network speed test)
+└── utils/                # Helper utilities (formatters, network test)
 ```
 
-### Backend (`E:\KrewPlay-2.0\server\src\`)
+### Backend (`server/src/`)
 ```
 server/src/
-├── config/               # Environment variables, database & S3 setup
-├── controllers/          # HTTP request handlers (Auth, Movie, Room, Library, Stream)
-├── middleware/           # Auth guard, validation middleware, rate limiter, error handler
-├── repositories/         # Database access layer (UserRepo, MovieRepo, RoomRepo)
-├── routes/               # Express route definitions (/api/auth, /api/movies, /api/rooms)
-├── services/             # Core business logic (AuthService, ProcessingService, StorageService)
-├── sockets/              # Realtime socket event handlers (RoomSocket, SyncSocket, ChatSocket)
-├── types/                # Backend TypeScript types and schemas
-├── utils/                # Security helpers, JWT utilities, logging (Pino)
-└── workers/              # Asynchronous video processing worker (FFmpeg rendition builder)
+├── config/               # Database & S3 configuration
+├── controllers/          # Auth, Movie, Room, Stream controllers
+├── middleware/           # Auth guard, Zod validation, rate limiter
+├── repositories/         # UserRepo, MovieRepo, RoomRepo
+├── routes/               # Express API routes
+├── services/             # AuthService, ProcessingService, StorageService
+├── sockets/              # RoomSocket, SyncSocket, ChatSocket
+├── types/                # Backend schemas
+├── utils/                # Security helpers, crypto
+└── workers/              # Asynchronous FFmpeg rendition builder (Server upload mode)
 ```
-
----
-
-## 3. Modular System Breakdown
-
-### 3.1 Adaptive Bitrate (ABR) Player System
-- **Player Interface**: Supports DASH / MSE and multi-resolution manifest streaming with seamless HTTP 206 fallback.
-- **AbrController**: Measures segment throughput, estimates network bandwidth, tracks buffer occupancy, and executes conservative quality switching.
-- **BufferController**: Maintains target buffer window (e.g. 15-30s), handles starvation prevention, and triggers switch-down on packet drops.
-
-### 3.2 Authoritative Room Synchronization Engine
-- **ClockSync**: Periodically calculates Server-Client time offset via NTP-style ping/pong $RTT$ filtering.
-- **DriftController**: Continuously checks local video playhead against calculated target room playhead, applying multi-stage drift correction ($<250\text{ms}$ none, $250-500\text{ms}$ micro-rate $1.05\times$, $500-2000\text{ms}$ rate $1.15\times$, $>2000\text{ms}$ seek).
-- **SyncTelemetry**: Exposes latency, drift, RTT, and sync state for the developer HUD.
-
-### 3.3 Database & Storage Abstraction Layer
-- Database commands routed through strict Repository pattern (`UserRepo`, `MovieRepo`, `RoomRepo`).
-- Storage operations encapsulated behind `StorageProvider` interface (supporting S3 API and local file system).
-
----
-
-## 4. Architectural Rules
-1. **Clean Separation**: Components must only render UI; business logic belongs in hooks/services/streaming/sync modules.
-2. **No Monolithic Files**: Files exceeding 400 lines must be refactored into distinct sub-modules.
-3. **Strict Validation**: All socket payloads and REST endpoints must be validated server-side.
