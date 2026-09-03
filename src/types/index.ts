@@ -105,6 +105,23 @@ export interface EmojiReaction {
   y: number;
 }
 
+export interface RoomMovieMeta {
+  movieId?: string;
+  movieName?: string;
+  sourceType?: 'upload' | 'url' | 'local';
+  manifestUrl?: string;
+  videoUrl?: string;
+}
+
+export interface AuthoritativePlayerState {
+  stateVersion: number;
+  isPlaying: boolean;
+  position: number;
+  playbackRate: number;
+  serverTime: number;
+  hostUserId?: string;
+}
+
 export interface SyncTelemetryData {
   rtt: number;
   clockOffset: number;
@@ -113,6 +130,7 @@ export interface SyncTelemetryData {
   playbackRate: number;
   targetTime: number;
   currentTime: number;
+  stateVersion?: number;
 }
 
 export interface AbrQuality {

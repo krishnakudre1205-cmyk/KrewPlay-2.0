@@ -6,11 +6,15 @@ import { DashPlaybackAdapter } from '../../streaming/dash/DashPlaybackAdapter';
 import { LocalMsePlayer } from '../../streaming/local/LocalMsePlayer';
 import { AbrController } from '../../streaming/AbrController';
 
-interface VideoPlayerProps {
+export interface VideoPlayerProps {
   source: IMovieSource;
   autoPlay?: boolean;
   onTimeUpdate?: (currentTime: number) => void;
   onEnded?: () => void;
+  onPlay?: () => void;
+  onPause?: () => void;
+  onSeek?: (currentTime: number) => void;
+  onVideoRef?: (el: HTMLVideoElement | null) => void;
 }
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
@@ -18,6 +22,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   autoPlay = false,
   onTimeUpdate,
   onEnded,
+  onPlay,
+  onPause,
+  onSeek,
+  onVideoRef,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playbackTech, setPlaybackTech] = useState<string>('Native HTTP Range');
@@ -27,6 +35,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   useEffect(() => {
     const video = videoRef.current;
+    if (onVideoRef) {
+      onVideoRef(video);
+    }
     if (!video || !source) return;
 
     // Clean up previous playback adapters
@@ -80,7 +91,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         dashAdapterRef.current = null;
       }
     };
-  }, [source, autoPlay]);
+  }, [source, autoPlay, onVideoRef]);
 
   const handleTimeUpdate = () => {
     if (!videoRef.current) return;
@@ -97,6 +108,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
+  const handleSeeked = () => {
+    if (videoRef.current && onSeek) {
+      onSeek(videoRef.current.currentTime);
+    }
+  };
+
   return (
     <div className="relative w-full aspect-video bg-black rounded-3xl overflow-hidden group shadow-2xl">
       <video
@@ -104,11 +121,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         className="w-full h-full object-contain"
         onTimeUpdate={handleTimeUpdate}
         onEnded={onEnded}
+        onPlay={onPlay}
+        onPause={onPause}
+        onSeeked={handleSeeked}
         controls
         playsInline
       />
       {/* Streaming Technology Badge */}
-      <div className="absolute top-3 left-3 bg-black/60 backdrop-blur-md px-3 py-1 rounded-xl border border-white/10 text-[10px] font-bold text-slate-300 pointer-events-none">
+      <div className="absolute top-3 left-3 bg-black/60 backdrop-blur-md px-3 py-1 rounded-xl border border-white/10 text-[10px] font-bold text-slate-300 pointer-events-none z-10">
         Engine: <span className="text-indigo-400">{playbackTech}</span>
       </div>
     </div>

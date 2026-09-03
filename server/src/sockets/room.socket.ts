@@ -19,6 +19,15 @@ export interface RoomMovieMeta {
   videoUrl?: string;
 }
 
+export interface AuthoritativePlayerState {
+  stateVersion: number;
+  isPlaying: boolean;
+  position: number;
+  playbackRate: number;
+  serverTime: number;
+  hostUserId?: string;
+}
+
 export interface RoomState {
   code: string;
   hostUserId: string;
@@ -27,12 +36,7 @@ export interface RoomState {
   participants: RoomParticipant[];
   isLocked: boolean;
   createdAt: number;
-  playerState: {
-    isPlaying: boolean;
-    currentTime: number;
-    playbackRate: number;
-    lastUpdatedServerTime: number;
-  };
+  playerState: AuthoritativePlayerState;
 }
 
 export const activeRooms = new Map<string, RoomState>();
@@ -43,7 +47,7 @@ export function generateRoomCode(): string {
 
 export function setupRoomSocket(io: Server) {
   io.on('connection', (socket: Socket) => {
-    // NTP Clock Sync Ping
+    // NTP Clock Sync Ping/Pong
     socket.on('sync_ping', (data: { clientTime: number }) => {
       socket.emit('sync_pong', {
         clientTime: data.clientTime,
@@ -51,7 +55,7 @@ export function setupRoomSocket(io: Server) {
       });
     });
 
-    // Sub-Phase 4A: Room Create Handler
+    // Room Create Handler
     socket.on('room:create', (payload: {
       userId?: string;
       username?: string;
@@ -79,10 +83,12 @@ export function setupRoomSocket(io: Server) {
         isLocked: false,
         createdAt: Date.now(),
         playerState: {
+          stateVersion: 1,
           isPlaying: false,
-          currentTime: 0,
+          position: 0,
           playbackRate: 1.0,
-          lastUpdatedServerTime: Date.now(),
+          serverTime: Date.now(),
+          hostUserId: userId,
         },
       };
 
@@ -96,9 +102,10 @@ export function setupRoomSocket(io: Server) {
       });
 
       io.to(code).emit('room:state', roomState);
+      socket.emit('playback:state', roomState.playerState);
     });
 
-    // Sub-Phase 4A: Room Join Handler (with duplicate prevention & reconnect support)
+    // Room Join Handler
     socket.on('room:join', (payload: {
       roomCode: string;
       userId?: string;
@@ -125,6 +132,7 @@ export function setupRoomSocket(io: Server) {
       if (isHost) {
         room.hostSocketId = socket.id;
         room.hostUserId = userId;
+        room.playerState.hostUserId = userId;
       }
 
       // Check if user is reconnecting (duplicate prevention)
@@ -162,9 +170,71 @@ export function setupRoomSocket(io: Server) {
       });
 
       io.to(code).emit('room:state', room);
+
+      // Immediately send current authoritative playback state to joined member
+      socket.emit('playback:state', room.playerState);
     });
 
-    // Sub-Phase 4A: Room Leave Handler
+    // Sub-Phase 4B: Authoritative Playback Command Handler
+    socket.on('playback:command', (payload: {
+      roomCode: string;
+      action: 'play' | 'pause' | 'seek' | 'rate';
+      position: number;
+      playbackRate?: number;
+    }) => {
+      const code = (payload.roomCode || '').toUpperCase().trim();
+      const room = activeRooms.get(code);
+      if (!room) return;
+
+      // Host Authority Validation
+      const isHost = room.hostSocketId === socket.id;
+      if (!isHost) {
+        socket.emit('playback:rejected', {
+          reason: 'Only the host has playback authority.',
+          action: payload.action,
+        });
+        return;
+      }
+
+      // Increment monotonically increasing state version
+      room.playerState.stateVersion++;
+      room.playerState.serverTime = Date.now();
+      room.playerState.position = Math.max(0, payload.position);
+      if (payload.playbackRate !== undefined && payload.playbackRate > 0) {
+        room.playerState.playbackRate = payload.playbackRate;
+      }
+
+      switch (payload.action) {
+        case 'play':
+          room.playerState.isPlaying = true;
+          break;
+        case 'pause':
+          room.playerState.isPlaying = false;
+          break;
+        case 'seek':
+          // Keep current playing/paused state
+          break;
+        case 'rate':
+          if (payload.playbackRate !== undefined) {
+            room.playerState.playbackRate = payload.playbackRate;
+          }
+          break;
+      }
+
+      // Broadcast authoritative state to entire room (including host for confirmation)
+      io.to(code).emit('playback:state', room.playerState);
+    });
+
+    // Sub-Phase 4B: Periodic / On-demand Sync Request
+    socket.on('playback:request_sync', (payload: { roomCode: string }) => {
+      const code = (payload.roomCode || '').toUpperCase().trim();
+      const room = activeRooms.get(code);
+      if (!room) return;
+
+      socket.emit('playback:state', room.playerState);
+    });
+
+    // Room Leave Handler
     socket.on('room:leave', (payload: { roomCode: string }) => {
       const code = (payload.roomCode || '').toUpperCase().trim();
       const room = activeRooms.get(code);
@@ -186,6 +256,7 @@ export function setupRoomSocket(io: Server) {
           room.hostSocketId = room.participants[0].socketId;
           room.hostUserId = room.participants[0].id;
           room.participants[0].isHost = true;
+          room.playerState.hostUserId = room.hostUserId;
         }
 
         if (room.participants.length === 0) {
@@ -204,7 +275,6 @@ export function setupRoomSocket(io: Server) {
           p.connected = false;
           socket.to(code).emit('room:member_left', { socketId: socket.id, name: p.name });
 
-          // Filter out disconnected users after grace period if room empty
           const activeMembers = room.participants.filter((m) => m.connected);
           if (activeMembers.length === 0) {
             activeRooms.delete(code);

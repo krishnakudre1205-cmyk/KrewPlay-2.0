@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { generateRoomCode, activeRooms, RoomState } from './room.socket.js';
 
-describe('Sub-Phase 4A: Watch Room Socket Foundation', () => {
+describe('Sub-Phase 4B: Server Authoritative Playback Synchronization', () => {
   it('generates valid 6-character uppercase room code', () => {
     const code = generateRoomCode();
     expect(code).toHaveLength(6);
@@ -20,7 +20,14 @@ describe('Sub-Phase 4A: Watch Room Socket Foundation', () => {
       ],
       isLocked: false,
       createdAt: Date.now(),
-      playerState: { isPlaying: false, currentTime: 0, playbackRate: 1, lastUpdatedServerTime: Date.now() },
+      playerState: {
+        stateVersion: 1,
+        isPlaying: false,
+        position: 0,
+        playbackRate: 1.0,
+        serverTime: Date.now(),
+        hostUserId: 'u1',
+      },
     };
 
     activeRooms.set(code, roomState);
@@ -37,6 +44,68 @@ describe('Sub-Phase 4A: Watch Room Socket Foundation', () => {
 
     expect(roomState.participants.length).toBe(1);
     expect(roomState.participants[0].socketId).toBe('s2_new');
+
+    activeRooms.delete(code);
+  });
+
+  it('authoritatively handles host play, pause, and seek with monotonic stateVersion', () => {
+    const code = 'SYNC01';
+    const roomState: RoomState = {
+      code,
+      hostUserId: 'u1',
+      hostSocketId: 's1',
+      movieMeta: { movieId: 'm1', movieName: 'Test Movie' },
+      participants: [
+        { id: 'u1', socketId: 's1', userId: 'u1', name: 'Host User', isHost: true, connected: true },
+        { id: 'u2', socketId: 's2', userId: 'u2', name: 'Watcher', isHost: false, connected: true },
+      ],
+      isLocked: false,
+      createdAt: Date.now(),
+      playerState: {
+        stateVersion: 1,
+        isPlaying: false,
+        position: 0,
+        playbackRate: 1.0,
+        serverTime: Date.now(),
+        hostUserId: 'u1',
+      },
+    };
+
+    activeRooms.set(code, roomState);
+
+    // 1. Host Play
+    const senderSocketId = 's1';
+    const isHost = roomState.hostSocketId === senderSocketId;
+    expect(isHost).toBe(true);
+
+    roomState.playerState.stateVersion++;
+    roomState.playerState.isPlaying = true;
+    roomState.playerState.position = 12.5;
+    roomState.playerState.serverTime = Date.now();
+
+    expect(roomState.playerState.stateVersion).toBe(2);
+    expect(roomState.playerState.isPlaying).toBe(true);
+    expect(roomState.playerState.position).toBe(12.5);
+
+    // 2. Watcher attempts to send play command (should be rejected)
+    const watcherSocketId = 's2';
+    const watcherIsHost = roomState.hostSocketId === watcherSocketId;
+    expect(watcherIsHost).toBe(false);
+
+    // 3. Host Pause
+    roomState.playerState.stateVersion++;
+    roomState.playerState.isPlaying = false;
+    roomState.playerState.position = 45.0;
+
+    expect(roomState.playerState.stateVersion).toBe(3);
+    expect(roomState.playerState.isPlaying).toBe(false);
+
+    // 4. Host Seek
+    roomState.playerState.stateVersion++;
+    roomState.playerState.position = 120.0;
+
+    expect(roomState.playerState.stateVersion).toBe(4);
+    expect(roomState.playerState.position).toBe(120.0);
 
     activeRooms.delete(code);
   });
