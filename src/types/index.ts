@@ -1,0 +1,98 @@
+export interface User {
+  id: string;
+  username: string;
+  email?: string;
+  avatar?: {
+    emoji: string;
+    gradient: string;
+  };
+  createdAt?: string;
+}
+
+export interface MovieRendition {
+  resolution: '360p' | '480p' | '720p' | '1080p';
+  bitrate: number;
+  width: number;
+  height: number;
+  manifestUrl: string;
+}
+
+export interface Movie {
+  id: string;
+  title: string;
+  description?: string;
+  duration?: number;
+  posterUrl?: string;
+  videoUrl: string;
+  isProcessing?: boolean;
+  processingStatus?: 'uploaded' | 'validating' | 'processing' | 'ready' | 'failed';
+  processingProgress?: number;
+  renditions?: MovieRendition[];
+  audioTracks?: { index: number; language?: string; title?: string; codec?: string }[];
+  subtitleTracks?: { index: number; language?: string; title?: string; codec?: string; url?: string }[];
+  fileSize?: number;
+  createdAt?: string;
+}
+
+export interface Participant {
+  id: string;
+  name: string;
+  isHost: boolean;
+  connected: boolean;
+  avatar?: {
+    emoji: string;
+    gradient: string;
+  };
+}
+
+export interface RoomData {
+  code: string;
+  participants: Participant[];
+  movieId?: string;
+  movieName?: string;
+  movieUrl?: string;
+  isLocked?: boolean;
+  selectedAudioTrackIndex?: number;
+  selectedSubtitleTrackIndex?: number;
+  player?: {
+    isPlaying: boolean;
+    currentTime: number;
+    playbackRate: number;
+    lastUpdated: number;
+  };
+  theme?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  participantName: string;
+  message: string;
+  time: string;
+  isSystem?: boolean;
+}
+
+export interface EmojiReaction {
+  id: string;
+  emoji: string;
+  senderName: string;
+  x: number;
+  y: number;
+}
+
+export interface SyncTelemetryData {
+  rtt: number;
+  clockOffset: number;
+  drift: number;
+  correctionMode: 'none' | 'micro' | 'moderate' | 'hard_seek';
+  playbackRate: number;
+  targetTime: number;
+  currentTime: number;
+}
+
+export interface AbrQuality {
+  resolution: string;
+  bitrate: number;
+  width?: number;
+  height?: number;
+  label: string;
+}
