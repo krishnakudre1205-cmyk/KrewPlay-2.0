@@ -53,7 +53,7 @@ MovieSource (Interface)
 | :--- | :--- | :--- | :--- | :--- |
 | **1. Upload Movie** | File uploaded to KrewPlay server/storage | Instant once validated | Full ABR via server FFmpeg renditions (360p–1080p) | Server/S3 Storage |
 | **2. Paste Video URL** | Direct URL input | Instant HTTP Range stream | Single representation fallback or Manifest ABR | ₹0 Server Storage |
-| **3. Play Local File** | Selected via File System / HTML File Picker | **INSTANT** (Original local Blob URL) | **Progressive Local ABR** (In-browser WebAssembly FFmpeg / MSE chunking) | Local OPFS / IndexedDB cache only (NO server upload) |
+| **3. Play Local File** | Selected via File System / HTML File Picker | **INSTANT** (Original local Blob URL) | **Progressive Local Quality Switching** (In-browser WebAssembly FFmpeg / Blob URL replacement with playhead preservation) | Local OPFS / IndexedDB cache only (NO server upload) |
 | *Cloud Import (Future)* | OAuth Cloud Storage fetch | Streamed via proxy | Server-assisted ABR | Temporary Server Cache |
 | *P2P Watch (Future)* | WebRTC data channel chunking | Chunk-buffered | P2P ABR segment distribution | Local RAM / IndexedDB |
 

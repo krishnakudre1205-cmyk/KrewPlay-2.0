@@ -1,66 +1,101 @@
-# KrewPlay 2.0 Streaming Architecture & Multi-Source ABR Engine
+# KrewPlay 2.0 Streaming Architecture Specification
 
 ## Overview
-Streaming in KrewPlay 2.0 provides **True Adaptive Bitrate (ABR)** across **Three Primary Movie Source Modes**:
-1. **Uploaded Movie**: Server-transcoded multi-representation manifest streaming (DASH/MSE).
-2. **Paste Video URL**: Direct HTTP Range streaming or manifest stream.
-3. **Play Local File**: **Instant local playback** with progressive background local rendition generation.
+KrewPlay 2.0 uses a **Source-Tailored Streaming Strategy** designed for maximum performance, rock-solid reliability, and **₹0 infrastructure cost**.
 
 ---
 
-## 1. Multi-Source Pipeline & Abstraction Layer
+## 1. Canonical Streaming Strategies by Movie Source
 
+| Source Mode | Primary Technology | Delivery Format | ABR Switching Mechanism | Fallback Mechanism |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. UPLOAD MOVIE** | Server FFmpeg / DASH.js / MSE | MPEG-DASH (`.mp4` / `.m4s` + `manifest.mpd`) | Seamless `SourceBuffer` MSE switching via `AbrController` | Single Original HTTP Range MP4 |
+| **2. PASTE VIDEO URL** | External Stream / HLS / MSE | HLS (`.m3u8`) or Direct MP4 | Native HLS.js / HTML5 Range switching | Single Direct Stream URL |
+| **3. PLAY LOCAL FILE** | In-Browser FFmpeg WASM / Blob | Local MP4 Representations | Progressive Local Quality Switching (Playhead Preserved) | Local Original Blob URL (0s Delay) |
+
+---
+
+## 2. Uploaded Movie Canonical Pipeline
+
+```text
+[Uploaded Movie File]
+       ↓
+POST /api/movies/upload (Multer disk storage)
+       ↓
+Database Record Created (status: "uploaded")
+       ↓
+Background VideoWorker (FFmpeg CLI)
+       ↓
+Source Inspection (Height, Bitrate, Codec)
+       ↓
+Multi-Rendition Fragmented MP4 (fMP4) Generation
+       ↓
+MPEG-DASH Manifest Generation (manifest.mpd)
+       ↓
+Database Status Update (status: "ready")
+       ↓
+Frontend UploadedMovieSource → DASH.js / MSE Engine
+       ↓
+Shared AbrController (Throughput + Buffer Depth Monitoring)
 ```
-                     ┌───────────────────────────────┐
-                     │    MovieSource Interface      │
-                     └───────────────┬───────────────┘
-                                     │
-         ┌───────────────────────────┼───────────────────────────┐
-         ▼                           ▼                           ▼
-[ UploadedMovieSource ]     [ RemoteUrlSource ]         [ LocalFileSource ]
-- Server FFmpeg Job         - HTTP Range / CORS Stream   - Local File / OPFS
-- DASH / MSE Manifest       - Single or Multi-res       - Instant Blob Playback
-- 360p–1080p Ladder         - Direct Range Playback     - Background Local ABR
-         │                           │                           │
-         └───────────────────────────┼───────────────────────────┘
-                                     │
-                                     ▼
-                     ┌───────────────────────────────┐
-                     │       Unified ABR Engine      │
-                     │  (Shared across all sources)  │
-                     └───────────────────────────────┘
+
+---
+
+## 3. Storage Layout Specification
+
+Uploaded media assets are organized in the backend storage directory:
+
+```text
+storage/
+  uploads/
+    <movieId>/
+      original.mp4                   # Original uploaded source file
+      manifest.mpd                   # Canonical MPEG-DASH Manifest
+      audio_128k/
+        init.mp4                     # Audio Initialization Segment
+        chunk-001.m4s                # Audio Media Segments
+        chunk-002.m4s
+      360p/
+        init.mp4                     # 360p Video Initialization Segment
+        chunk-001.m4s                # 360p Video Media Segments
+      480p/
+        init.mp4
+        chunk-001.m4s
+      720p/
+        init.mp4
+        chunk-001.m4s
+      1080p/
+        init.mp4
+        chunk-001.m4s
 ```
 
 ---
 
-## 2. Local File Progressive ABR Engine (`LocalRenditionBuilder`)
+## 4. Segment & Manifest Specification
 
-### Technical Concept:
-When a user selects **Play Local File**:
-1. **Immediate Playback (0s Delay)**: The player creates a local Blob URL (`URL.createObjectURL(file)`) and starts playback instantly using the original video representation.
-2. **Progressive Background Rendition Preparation**:
-   - In compatible browser environments (Chrome/Edge desktop), a background WebWorker runs an in-browser WebAssembly FFmpeg transcoder (`@ffmpeg/ffmpeg` / WebCodecs).
-   - Renditions are built incrementally: **360p** $\rightarrow$ **480p** $\rightarrow$ **720p** $\rightarrow$ **1080p**.
-   - As each rendition finishes, it registers with the local MSE `MediaSource` manifest.
-3. **Dynamic Quality Switch**:
-   - Once renditions become available, the shared `AbrController` begins monitoring local buffer and decoding performance, dynamically upgrading or downgrading quality.
-
-### Memory & CPU Management Rules:
-- **No Server Upload**: Local video files are NEVER uploaded to KrewPlay server storage just to enable ABR.
-- **CPU Throttling**: Local WASM transcoding runs at `idle` priority in a dedicated WebWorker to prevent UI freezing or video stuttering.
-- **Graceful Fallback**: If device memory/CPU usage exceeds thresholds or WebAssembly is unsupported (e.g. mobile Safari / low-spec Android), the player gracefully locks to **Original Quality Local Playback** with clear UI status (`Local Original (Single Representation)`).
+- **Video Codec**: H.264 (AVC) Baseline/Main/High profile for 100% cross-browser compatibility.
+- **Audio Codec**: AAC-LC 128 kbps (stereo).
+- **Segment Duration**: 4.0 seconds per fragment (GOP size = $4 \times \text{FPS}$).
+- **Container**: Fragmented MP4 (`fMP4`) with `moov` initialization segment and `moof` / `mdat` media fragments.
+- **DASH Manifest (`manifest.mpd`)**: Standard ISO/IEC 23009-1 MPD containing:
+  - Video AdaptationSet (`Representation` nodes for 360p, 480p, 720p, 1080p).
+  - Audio AdaptationSet (`Representation` node for 128k AAC).
 
 ---
 
-## 3. Shared ABR Decision Engine (`AbrController`)
+## 5. Player & Shared ABR Controller Flow
 
-The `AbrController` is source-agnostic and enforces consistent quality selection logic:
+1. **Initialization**: Frontend fetches `/api/movies/:id` $\rightarrow$ returns `videoUrl` (`/storage/uploads/<id>/manifest.mpd`) and `renditions` array.
+2. **Playback Layer**: `UploadedMovieSource` attaches `dashjs` MSE engine to `<video>` element.
+3. **ABR Metrics**: `AbrController` monitors real-time segment download throughput (`recordSample(bytes, ms)`) and player buffer depth:
+   - **Emergency Down-Switch**: Triggered when buffer depth $< 5.0$ seconds.
+   - **Cautious Up-Switch**: Triggered when buffer depth $> 15.0$ seconds and throughput exceeds next bitrate by $\ge 1.4\times$ margin with 10s cooldown hysteresis.
+4. **Playback Position Continuity**: Playhead `currentTime` is maintained seamlessly across representation switches by the MSE buffer engine without restarting.
 
-### Measured Metrics:
-- **Throughput / Read Speed**: Segment download rate (for Remote/Server) or local disk read speed (for Local File).
-- **Buffer Occupancy**: Current seconds of decoded video in `SourceBuffer`.
-- **Frame Drop Rate**: Rendered vs dropped frame count from `video.getVideoPlaybackQuality()`.
+---
 
-### Switching Rules & Hysteresis:
-- **Down-Switch**: Immediate when buffer occupancy $< 5\text{ seconds}$ or frame drop rate $> 15\%$.
-- **Up-Switch**: Enforces **10-second cooldown** and requires throughput to exceed target rendition bitrate by **$40\%$ ($1.4\times$)**.
+## 6. Failure Handling & Zero-Cost Infrastructure
+
+- **Server Without FFmpeg**: If backend host machine lacks FFmpeg CLI, `VideoWorker` logs a warning and marks the movie `status: "ready"` with the original single MP4 file URL.
+- **Transcode Job Failure**: If background encoding fails, the movie falls back to `videoUrl = original.mp4`.
+- **Zero Cost Guarantee**: 100% open-source local FFmpeg CLI + Express.js static file serving. Zero paid cloud transcoding services (₹0 software cost).

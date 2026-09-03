@@ -1,5 +1,12 @@
 import { db } from '../config/db.js';
 
+export type MovieProcessingStatus =
+  | 'uploaded'
+  | 'processing'
+  | 'ready_adaptive'
+  | 'ready_original_only'
+  | 'processing_failed';
+
 export interface MovieRecord {
   id: string;
   title: string;
@@ -7,12 +14,17 @@ export interface MovieRecord {
   duration?: number;
   poster_url?: string;
   video_url: string;
-  processing_status?: string;
+  manifest_url?: string;
+  source_type?: string;
+  processing_status?: MovieProcessingStatus;
   processing_progress?: number;
   renditions_json?: string;
   audio_tracks_json?: string;
   subtitle_tracks_json?: string;
   file_size?: number;
+  width?: number;
+  height?: number;
+  codec?: string;
   created_at?: string;
 }
 
@@ -38,10 +50,11 @@ export class MovieRepository {
     videoUrl: string;
     posterUrl?: string;
     fileSize?: number;
+    sourceType?: string;
   }): Promise<MovieRecord> {
     await db.execute({
-      sql: `INSERT INTO movies (id, title, description, video_url, poster_url, file_size, processing_status) 
-            VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
+      sql: `INSERT INTO movies (id, title, description, video_url, poster_url, file_size, source_type, processing_status, processing_progress) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'uploaded', 0)`,
       args: [
         movie.id,
         movie.title,
@@ -49,16 +62,30 @@ export class MovieRepository {
         movie.videoUrl,
         movie.posterUrl || null,
         movie.fileSize || 0,
+        movie.sourceType || 'upload',
       ],
     });
     return (await this.findById(movie.id))!;
   }
 
-  static async updateStatus(id: string, status: string, progress: number): Promise<void> {
-    await db.execute({
-      sql: 'UPDATE movies SET processing_status = ?, processing_progress = ? WHERE id = ?',
-      args: [status, progress, id],
-    });
+  static async updateStatus(
+    id: string,
+    status: MovieProcessingStatus,
+    progress: number,
+    manifestUrl?: string,
+    renditionsJson?: string
+  ): Promise<void> {
+    if (manifestUrl !== undefined || renditionsJson !== undefined) {
+      await db.execute({
+        sql: `UPDATE movies SET processing_status = ?, processing_progress = ?, manifest_url = COALESCE(?, manifest_url), renditions_json = COALESCE(?, renditions_json) WHERE id = ?`,
+        args: [status, progress, manifestUrl || null, renditionsJson || null, id],
+      });
+    } else {
+      await db.execute({
+        sql: 'UPDATE movies SET processing_status = ?, processing_progress = ? WHERE id = ?',
+        args: [status, progress, id],
+      });
+    }
   }
 
   static async delete(id: string): Promise<void> {

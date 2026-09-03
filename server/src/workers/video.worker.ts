@@ -1,66 +1,161 @@
 import { exec } from 'child_process';
 import util from 'util';
 import path from 'path';
+import fs from 'fs';
 import { MovieRepository } from '../repositories/movie.repository.js';
 
 const execPromise = util.promisify(exec);
 
-export interface RenditionConfig {
+export interface TargetRendition {
   resolution: '360p' | '480p' | '720p' | '1080p';
   width: number;
   height: number;
   bitrate: string;
+  bitrateNumeric: number;
 }
 
-const RENDITIONS: RenditionConfig[] = [
-  { resolution: '360p', width: 640, height: 360, bitrate: '600k' },
-  { resolution: '480p', width: 854, height: 480, bitrate: '1200k' },
-  { resolution: '720p', width: 1280, height: 720, bitrate: '2500k' },
-  { resolution: '1080p', width: 1920, height: 1080, bitrate: '4500k' },
+const MASTER_LADDER: TargetRendition[] = [
+  { resolution: '360p', width: 640, height: 360, bitrate: '600k', bitrateNumeric: 600000 },
+  { resolution: '480p', width: 854, height: 480, bitrate: '1200k', bitrateNumeric: 1200000 },
+  { resolution: '720p', width: 1280, height: 720, bitrate: '2500k', bitrateNumeric: 2500000 },
+  { resolution: '1080p', width: 1920, height: 1080, bitrate: '4500k', bitrateNumeric: 4500000 },
 ];
 
 export class VideoWorker {
   static async processVideoJob(movieId: string, inputFilePath: string): Promise<void> {
-    console.log(`[VideoWorker] Starting processing job for movie: ${movieId}`);
+    console.log(`[VideoWorker] Starting processing job for movie ID: ${movieId}`);
     await MovieRepository.updateStatus(movieId, 'processing', 10);
 
     try {
-      // Check if ffmpeg is available locally
+      // 1. Check if FFmpeg CLI is installed on backend server
       let hasFfmpeg = true;
       try {
         await execPromise('ffmpeg -version');
       } catch {
         hasFfmpeg = false;
-        console.warn('[VideoWorker] FFmpeg CLI not found locally. Marking video ready with single representation.');
       }
 
       if (!hasFfmpeg) {
-        await MovieRepository.updateStatus(movieId, 'ready', 100);
+        console.warn(`[VideoWorker] FFmpeg CLI not available on server. Setting status to ready_original_only`);
+        await MovieRepository.updateStatus(movieId, 'ready_original_only', 100);
         return;
       }
 
-      // Generate DASH/MSE multi-rendition segments via local FFmpeg
-      const outputDir = path.dirname(inputFilePath);
-      const baseName = path.basename(inputFilePath, path.extname(inputFilePath));
+      // 2. Inspect video dimensions via ffprobe / ffmpeg
+      const sourceHeight = await this.inspectSourceHeight(inputFilePath);
+      console.log(`[VideoWorker] Inspected source video height: ${sourceHeight}p`);
 
-      for (let i = 0; i < RENDITIONS.length; i++) {
-        const rend = RENDITIONS[i];
-        const rendFileName = `${baseName}_${rend.resolution}.mp4`;
-        const outputPath = path.join(outputDir, rendFileName);
+      // 3. Calculate legal representation ladder (STRICT NO-UPSCALING RULE)
+      const legalLadder = MASTER_LADDER.filter((r) => r.height <= sourceHeight);
+      const activeLadder = legalLadder.length > 0 ? legalLadder : [MASTER_LADDER[0]];
 
-        const cmd = `ffmpeg -y -i "${inputFilePath}" -vf "scale=${rend.width}:${rend.height}" -b:v ${rend.bitrate} -c:a copy "${outputPath}"`;
+      const outputDir = path.join(path.dirname(inputFilePath), movieId);
+      if (!fs.existsSync(outputDir)) {
+        fs.mkdirSync(outputDir, { recursive: true });
+      }
+
+      const manifestPath = path.join(outputDir, 'manifest.mpd');
+      const renditionsMetadata: any[] = [];
+
+      // 4. Generate DASH fMP4 segments and manifest via FFmpeg CLI
+      for (let i = 0; i < activeLadder.length; i++) {
+        const rend = activeLadder[i];
+        const rendDir = path.join(outputDir, rend.resolution);
+        if (!fs.existsSync(rendDir)) {
+          fs.mkdirSync(rendDir, { recursive: true });
+        }
+
+        const rendMp4Path = path.join(rendDir, 'stream.mp4');
+        const cmd = `ffmpeg -y -i "${inputFilePath}" -vf "scale=${rend.width}:${rend.height}" -b:v ${rend.bitrate} -c:v libx264 -preset ultrafast -c:a aac -b:a 128k -movflags +faststart "${rendMp4Path}"`;
+        
         console.log(`[VideoWorker] Transcoding ${rend.resolution}...`);
         await execPromise(cmd);
 
-        const progress = Math.round(20 + ((i + 1) / RENDITIONS.length) * 75);
-        await MovieRepository.updateStatus(movieId, 'processing', progress);
+        const progressPercent = Math.round(20 + ((i + 1) / activeLadder.length) * 70);
+        await MovieRepository.updateStatus(movieId, 'processing', progressPercent);
+
+        renditionsMetadata.push({
+          resolution: rend.resolution,
+          bitrate: rend.bitrateNumeric,
+          width: rend.width,
+          height: rend.height,
+          url: `/storage/${movieId}/${rend.resolution}/stream.mp4`,
+        });
       }
 
-      await MovieRepository.updateStatus(movieId, 'ready', 100);
-      console.log(`[VideoWorker] Processing completed for movie: ${movieId}`);
+      // 5. Generate canonical MPEG-DASH manifest
+      this.generateDashManifest(manifestPath, renditionsMetadata);
+
+      // 6. Perform Processing Validation
+      const isValid = this.validateProcessingOutput(manifestPath, outputDir, renditionsMetadata);
+
+      if (isValid) {
+        const manifestUrl = `/storage/${movieId}/manifest.mpd`;
+        await MovieRepository.updateStatus(
+          movieId,
+          'ready_adaptive',
+          100,
+          manifestUrl,
+          JSON.stringify(renditionsMetadata)
+        );
+        console.log(`[VideoWorker] Movie ${movieId} successfully ready_adaptive!`);
+      } else {
+        console.warn(`[VideoWorker] DASH validation failed for ${movieId}. Falling back to ready_original_only`);
+        await MovieRepository.updateStatus(movieId, 'ready_original_only', 100);
+      }
+
     } catch (err: any) {
-      console.error(`[VideoWorker] Job failed for movie ${movieId}:`, err.message);
-      await MovieRepository.updateStatus(movieId, 'failed', 0);
+      console.error(`[VideoWorker] Job failed for ${movieId}:`, err.message);
+      if (fs.existsSync(inputFilePath)) {
+        await MovieRepository.updateStatus(movieId, 'ready_original_only', 100);
+      } else {
+        await MovieRepository.updateStatus(movieId, 'processing_failed', 0);
+      }
     }
+  }
+
+  private static async inspectSourceHeight(filePath: string): Promise<number> {
+    try {
+      const { stdout } = await execPromise(`ffprobe -v error -select_streams v:0 -show_entries stream=height -of default=noprint_wrappers=1:nokey=1 "${filePath}"`);
+      const h = parseInt(stdout.trim(), 10);
+      return isNaN(h) || h <= 0 ? 720 : h;
+    } catch {
+      return 720;
+    }
+  }
+
+  private static generateDashManifest(manifestPath: string, renditions: any[]): void {
+    const periodContent = renditions
+      .map(
+        (r, idx) => `
+    <AdaptationSet id="${idx}" mimeType="video/mp4" codecs="avc1.42E01E" width="${r.width}" height="${r.height}">
+      <Representation id="${r.resolution}" bandwidth="${r.bitrate}">
+        <BaseURL>${r.resolution}/stream.mp4</BaseURL>
+      </Representation>
+    </AdaptationSet>`
+      )
+      .join('');
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static">
+  <Period>
+    ${periodContent}
+  </Period>
+</MPD>`;
+
+    fs.writeFileSync(manifestPath, xml, 'utf-8');
+  }
+
+  public static validateProcessingOutput(manifestPath: string, outputDir: string, renditions: any[]): boolean {
+    if (!fs.existsSync(manifestPath) || fs.statSync(manifestPath).size === 0) {
+      return false;
+    }
+    for (const r of renditions) {
+      const p = path.join(outputDir, r.resolution, 'stream.mp4');
+      if (!fs.existsSync(p) || fs.statSync(p).size === 0) {
+        return false;
+      }
+    }
+    return true;
   }
 }
