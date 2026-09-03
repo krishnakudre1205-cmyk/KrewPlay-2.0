@@ -77,16 +77,34 @@ export default function Room() {
   useEffect(() => {
     if (!roomCode) return;
 
-    // Join Socket Room
-    socket.emit('join_room', {
+    // Join Socket Room using canonical Sub-Phase 4A event
+    socket.emit('room:join', {
       roomCode,
+      userId: currentUser.id || `user_${Math.random().toString(36).substring(2, 8)}`,
       username: currentUser.username,
       avatar: currentUser.avatar,
     });
 
-    socket.on('room_state', (state: any) => {
+    socket.on('room:join_success', (data: any) => {
+      if (data.isHost !== undefined) setIsHost(data.isHost);
+      if (data.roomState?.participants) setParticipants(data.roomState.participants);
+    });
+
+    socket.on('room:state', (state: any) => {
       if (state.participants) setParticipants(state.participants);
-      if (state.isHost !== undefined) setIsHost(state.isHost);
+      if (state.hostUserId) setIsHost(state.hostUserId === (currentUser.id || state.hostUserId));
+    });
+
+    socket.on('room:member_joined', (member: any) => {
+      toast.success(`${member.name || 'Watcher'} joined room`, { icon: '👋' });
+    });
+
+    socket.on('room:member_left', (member: any) => {
+      toast(`${member.name || 'Watcher'} left room`, { icon: '🚪' });
+    });
+
+    socket.on('room:error', (err: any) => {
+      toast.error(err.message || 'Room error encountered');
     });
 
     socket.on('chat_message', (msg: ChatMessage) => {
@@ -101,7 +119,12 @@ export default function Room() {
     });
 
     return () => {
-      socket.off('room_state');
+      socket.emit('room:leave', { roomCode });
+      socket.off('room:join_success');
+      socket.off('room:state');
+      socket.off('room:member_joined');
+      socket.off('room:member_left');
+      socket.off('room:error');
       socket.off('chat_message');
       socket.off('emoji_reaction');
     };
