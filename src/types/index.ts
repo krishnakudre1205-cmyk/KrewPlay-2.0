@@ -140,3 +140,12 @@ export interface AbrQuality {
   height?: number;
   label: string;
 }
+
+export type VoiceState =
+  | 'off'
+  | 'requesting_permission'
+  | 'permission_denied'
+  | 'connecting'
+  | 'connected'
+  | 'disconnected'
+  | 'failed';

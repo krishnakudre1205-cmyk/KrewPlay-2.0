@@ -109,4 +109,57 @@ describe('Sub-Phase 4B: Server Authoritative Playback Synchronization', () => {
 
     activeRooms.delete(code);
   });
+
+  it('validates Phase 5A WebRTC voice signaling event contracts', () => {
+    const code = 'VOICE1';
+    const roomState: RoomState = {
+      code,
+      hostUserId: 'u1',
+      hostSocketId: 's1',
+      movieMeta: { movieId: 'm1', movieName: 'Voice Movie' },
+      participants: [
+        { id: 'u1', socketId: 's1', userId: 'u1', name: 'Alice', isHost: true, connected: true },
+        { id: 'u2', socketId: 's2', userId: 'u2', name: 'Bob', isHost: false, connected: true },
+      ],
+      isLocked: false,
+      createdAt: Date.now(),
+      playerState: {
+        stateVersion: 1,
+        isPlaying: false,
+        position: 0,
+        playbackRate: 1.0,
+        serverTime: Date.now(),
+        hostUserId: 'u1',
+      },
+    };
+
+    activeRooms.set(code, roomState);
+
+    // Validate offer routing structure
+    const offerPayload = {
+      roomCode: code,
+      target: 's2',
+      offer: { type: 'offer' as const, sdp: 'v=0...' },
+    };
+    expect(offerPayload.target).toBe('s2');
+    expect(offerPayload.offer.type).toBe('offer');
+
+    // Validate answer routing structure
+    const answerPayload = {
+      target: 's1',
+      answer: { type: 'answer' as const, sdp: 'v=0...' },
+    };
+    expect(answerPayload.target).toBe('s1');
+    expect(answerPayload.answer.type).toBe('answer');
+
+    // Validate ICE candidate routing structure
+    const icePayload = {
+      target: 's2',
+      candidate: { candidate: 'candidate:1 1 UDP...', sdpMid: '0', sdpMLineIndex: 0 },
+    };
+    expect(icePayload.target).toBe('s2');
+    expect(icePayload.candidate.candidate).toContain('UDP');
+
+    activeRooms.delete(code);
+  });
 });

@@ -246,11 +246,45 @@ export function setupRoomSocket(io: Server) {
       socket.to(code).emit('room:reaction', payload.reaction);
     });
 
+    // Phase 5A: WebRTC Voice Signaling
+    socket.on('voice:join', (payload: { roomCode: string }) => {
+      const code = (payload.roomCode || '').toUpperCase().trim();
+      socket.to(code).emit('voice:user_joined', { socketId: socket.id });
+    });
+
+    socket.on('voice:offer', (payload: { roomCode: string; target: string; offer: any }) => {
+      io.to(payload.target).emit('voice:offer', {
+        from: socket.id,
+        offer: payload.offer,
+      });
+    });
+
+    socket.on('voice:answer', (payload: { target: string; answer: any }) => {
+      io.to(payload.target).emit('voice:answer', {
+        from: socket.id,
+        answer: payload.answer,
+      });
+    });
+
+    socket.on('voice:ice_candidate', (payload: { target: string; candidate: any }) => {
+      io.to(payload.target).emit('voice:ice_candidate', {
+        from: socket.id,
+        candidate: payload.candidate,
+      });
+    });
+
+    socket.on('voice:leave', (payload: { roomCode: string }) => {
+      const code = (payload.roomCode || '').toUpperCase().trim();
+      socket.to(code).emit('voice:user_left', { socketId: socket.id });
+    });
+
     // Room Leave Handler
     socket.on('room:leave', (payload: { roomCode: string }) => {
       const code = (payload.roomCode || '').toUpperCase().trim();
       const room = activeRooms.get(code);
       if (!room) return;
+
+      socket.to(code).emit('voice:user_left', { socketId: socket.id });
 
       const idx = room.participants.findIndex((p) => p.socketId === socket.id);
       if (idx !== -1) {
@@ -285,6 +319,7 @@ export function setupRoomSocket(io: Server) {
         const p = room.participants.find((p) => p.socketId === socket.id);
         if (p) {
           p.connected = false;
+          socket.to(code).emit('voice:user_left', { socketId: socket.id });
           socket.to(code).emit('room:member_left', { socketId: socket.id, name: p.name });
 
           const activeMembers = room.participants.filter((m) => m.connected);

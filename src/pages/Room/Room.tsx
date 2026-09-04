@@ -20,9 +20,10 @@ import { ThemeParticles } from '../../components/room/ThemeParticles';
 import { Avatar } from '../../components/room/Avatar';
 import { socket } from '../../services/socket';
 import { toast } from 'react-hot-toast';
-import { ChatMessage, EmojiReaction, SyncTelemetryData, AbrQuality, RoomMovieMeta, AuthoritativePlayerState } from '../../types';
+import { ChatMessage, EmojiReaction, SyncTelemetryData, AbrQuality, RoomMovieMeta, AuthoritativePlayerState, VoiceState } from '../../types';
 import { VideoPlayer } from '../../components/player/VideoPlayer';
 import { PlaybackSyncEngine } from '../../sync/PlaybackSyncEngine';
+import { WebRtcVoiceEngine } from '../../services/voice/WebRtcVoiceEngine';
 import { MovieSourceFactory } from '../../streaming/sources/MovieSourceFactory';
 import { IMovieSource } from '../../streaming/sources/MovieSource';
 
@@ -84,7 +85,24 @@ export default function Room() {
   const [messageInput, setMessageInput] = useState('');
   const [reactions, setReactions] = useState<EmojiReaction[]>([]);
   const [showSyncHud, setShowSyncHud] = useState(false);
-  const [isMicMuted, setIsMicMuted] = useState(true);
+
+  // Phase 5A: Real WebRTC Voice Engine State
+  const voiceEngineRef = useRef<WebRtcVoiceEngine | null>(null);
+  const [voiceState, setVoiceState] = useState<VoiceState>('off');
+  const [isVoiceMuted, setIsVoiceMuted] = useState(false);
+
+  useEffect(() => {
+    const engine = new WebRtcVoiceEngine(socket, (state, isMuted) => {
+      setVoiceState(state);
+      setIsVoiceMuted(isMuted);
+    });
+    voiceEngineRef.current = engine;
+
+    return () => {
+      engine.leaveVoice();
+      voiceEngineRef.current = null;
+    };
+  }, []);
 
   // Authoritative Sync Telemetry
   const [telemetry, setTelemetry] = useState<SyncTelemetryData>({
@@ -219,6 +237,34 @@ export default function Room() {
     syncEngineRef.current?.sendHostCommand(nextState ? 'play' : 'pause', currentTime);
   };
 
+  const handleToggleVoice = async () => {
+    const engine = voiceEngineRef.current;
+    if (!engine || !roomCode) return;
+
+    if (voiceState === 'off' || voiceState === 'permission_denied' || voiceState === 'failed') {
+      const ok = await engine.joinVoice(roomCode);
+      if (!ok) {
+        if (engine.getState() === 'permission_denied') {
+          toast.error('Microphone permission was denied. Please allow microphone access.');
+        } else {
+          toast.error('Failed to start voice connection.');
+        }
+      } else {
+        toast.success('Joined voice channel');
+      }
+    } else if (voiceState === 'connected') {
+      const muted = engine.toggleMute();
+      if (muted) {
+        toast('Microphone muted', { icon: '🔇' });
+      } else {
+        toast.success('Microphone unmuted');
+      }
+    } else {
+      engine.leaveVoice();
+      toast('Left voice channel', { icon: '👋' });
+    }
+  };
+
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!isHost) {
       toast.error('Only the host can seek');
@@ -293,7 +339,10 @@ export default function Room() {
         isLocked={isLocked}
         onToggleLock={() => setIsLocked(!isLocked)}
         onToggleSyncHud={() => setShowSyncHud(!showSyncHud)}
-        onLeaveRoom={() => navigate('/')}
+        onLeaveRoom={() => {
+          voiceEngineRef.current?.leaveVoice();
+          navigate('/');
+        }}
       />
 
       {/* Floating Emoji Reactions Overlay */}
@@ -457,17 +506,67 @@ export default function Room() {
               ))}
             </div>
 
-            {/* Voice Mute Toggle */}
+            {/* Phase 5A: Voice Media State Toggle Button */}
             <button
-              onClick={() => setIsMicMuted(!isMicMuted)}
+              onClick={handleToggleVoice}
+              disabled={voiceState === 'requesting_permission'}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                isMicMuted
-                  ? 'bg-burgundy-950 border-burgundy-900/60 text-lavender-300'
-                  : 'bg-emerald-950/30 border-emerald-500/40 text-emerald-400'
+                voiceState === 'connected' && !isVoiceMuted
+                  ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-400 shadow-sm shadow-emerald-950/50'
+                  : voiceState === 'connected' && isVoiceMuted
+                  ? 'bg-burgundy-900/50 border-burgundy-700/60 text-lavender-200'
+                  : voiceState === 'requesting_permission'
+                  ? 'bg-amber-950/40 border-amber-500/50 text-amber-300 animate-pulse cursor-wait'
+                  : voiceState === 'permission_denied'
+                  ? 'bg-rose-950/50 border-rose-500/50 text-rose-400'
+                  : voiceState === 'connecting'
+                  ? 'bg-blue-950/40 border-blue-500/50 text-blue-300 animate-pulse'
+                  : voiceState === 'disconnected'
+                  ? 'bg-amber-950/40 border-amber-500/50 text-amber-300'
+                  : voiceState === 'failed'
+                  ? 'bg-rose-950/50 border-rose-500/50 text-rose-400'
+                  : 'bg-burgundy-950 border-burgundy-900/60 text-lavender-300 hover:bg-maroon-900/40'
               }`}
+              title={
+                voiceState === 'permission_denied'
+                  ? 'Microphone blocked by browser'
+                  : voiceState === 'connected'
+                  ? (isVoiceMuted ? 'Click to unmute' : 'Click to mute')
+                  : 'Click to join voice'
+              }
             >
-              {isMicMuted ? <MicOff className="w-4 h-4 text-rose-400" /> : <Mic className="w-4 h-4 text-emerald-400" />}
-              <span>{isMicMuted ? 'Mic Off' : 'Speaking'}</span>
+              {voiceState === 'connected' && !isVoiceMuted ? (
+                <Mic className="w-4 h-4 text-emerald-400 animate-pulse" />
+              ) : voiceState === 'connected' && isVoiceMuted ? (
+                <MicOff className="w-4 h-4 text-rose-400" />
+              ) : voiceState === 'requesting_permission' ? (
+                <Mic className="w-4 h-4 text-amber-300 animate-spin" />
+              ) : voiceState === 'permission_denied' ? (
+                <MicOff className="w-4 h-4 text-rose-400" />
+              ) : voiceState === 'connecting' ? (
+                <Mic className="w-4 h-4 text-blue-300" />
+              ) : voiceState === 'failed' ? (
+                <AlertTriangle className="w-4 h-4 text-rose-400" />
+              ) : (
+                <MicOff className="w-4 h-4 text-lavender-400" />
+              )}
+              <span>
+                {voiceState === 'connected' && !isVoiceMuted
+                  ? 'Speaking'
+                  : voiceState === 'connected' && isVoiceMuted
+                  ? 'Muted'
+                  : voiceState === 'requesting_permission'
+                  ? 'Requesting Mic...'
+                  : voiceState === 'permission_denied'
+                  ? 'Mic Blocked'
+                  : voiceState === 'connecting'
+                  ? 'Connecting...'
+                  : voiceState === 'disconnected'
+                  ? 'Reconnecting...'
+                  : voiceState === 'failed'
+                  ? 'Voice Failed'
+                  : 'Mic Off'}
+              </span>
             </button>
           </div>
         </div>
