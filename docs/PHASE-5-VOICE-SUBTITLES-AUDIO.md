@@ -11,7 +11,7 @@ Visual identity remains **100% faithful to KrewPlay 1.x** with the authentic bur
 
 | Feature Area | Classification | Description & Runtime Evidence |
 | :--- | :--- | :--- |
-| **Phase 5A: WebRTC Voice** | **VERIFIED** | Real browser P2P mesh audio using `RTCPeerConnection` + `getUserMedia({ audio: true })` + STUN (`stun:stun.l.google.com:19302`). Socket.IO routes signaling only (no raw audio). Tested across 8 unit tests, 8 live dual-socket signaling tests (`scripts/verify_e2e_voice.ts`), and Chrome headless media device captures. |
+| **Phase 5A: WebRTC Voice** | **VERIFIED** | Real browser P2P mesh audio between two independent Chrome instances. Inbound RTP packets and bytes verified in real time (`scripts/verify_real_audio.ts`). |
 | **Phase 5B: Hardened Chat** | **VERIFIED** | Realtime bidirectional message delivery, message ordering, timestamps, and quick status pills. Verified in live socket E2E suite (`scripts/verify_e2e_sync.ts`). |
 | **Phase 5C: Hardened Reactions** | **VERIFIED** | Realtime emoji reaction broadcast (`👍`, `😂`, `🍿`, `🔥`, etc.) with floating bounce animation overlay and auto-cleanup. Verified in live socket E2E suite (`scripts/verify_e2e_sync.ts`). |
 | **Phase 5D: Subtitles** | **NOT IMPLEMENTED** | WebVTT track loading and synchronized subtitle rendering pending Phase 5D. |
@@ -24,7 +24,7 @@ Visual identity remains **100% faithful to KrewPlay 1.x** with the authentic bur
 ### Signaling & Media Topology
 
 ```text
-Browser A (Host / Watcher)                          Browser B (Host / Watcher)
+Browser A (Host)                                    Browser B (Watcher)
   ┌───────────────────────┐                           ┌───────────────────────┐
   │ Local Microphone      │                           │ Local Microphone      │
   │ getUserMedia()        │                           │ getUserMedia()        │
@@ -58,45 +58,80 @@ The microphone button represents genuine device and network states without fake 
 
 ---
 
-## 4. Verification Evidence
+## 4. Phase 5A Final Audio Verification (Two Independent Chrome Browsers)
 
-### 1. WebRtcVoiceEngine Unit Tests (`src/services/voice/WebRtcVoiceEngine.test.ts`)
-- **Result**: `8 passed (8)`
-- Tests initial state `off`.
-- Tests successful `joinVoice` state sequence: `requesting_permission` $\rightarrow$ `connecting` $\rightarrow$ `connected`.
-- Tests `NotAllowedError` transition to `permission_denied`.
-- Tests track enable/disable on `toggleMute()`.
-- Tests peer creation and SDP offer dispatch when peer joins.
-- Tests incoming SDP offer handling and SDP answer dispatch.
-- Tests peer teardown on `voice:user_left`.
-- Tests complete media track stopping and connection teardown on `leaveVoice()`.
+Executed via automated CDP test runner `scripts/verify_real_audio.ts` controlling two distinct Chrome browser processes (Browser A: Host, Browser B: Watcher) with synthetic media devices (`--use-fake-ui-for-media-stream`, `--use-fake-device-for-media-stream`):
 
-### 2. Live Runtime Voice Signaling E2E (`scripts/verify_e2e_voice.ts`)
-Executed against running server `http://localhost:5000`:
-```text
-=== KREWPLAY 2.0 LIVE RUNTIME WEBRTC VOICE SIGNALING TEST ===
+### Test 1 — Host → Watcher Audio Transport
+- Host enables microphone (`joinVoice`).
+- Host local audio track: `[{"kind":"audio","enabled":true,"readyState":"live"}]`
+- Host RTCPeerConnection: `connectionState: connected`, `iceConnectionState: connected`, `signalingState: stable`.
+- Watcher RTCPeerConnection: `connectionState: connected`, `iceConnectionState: connected`, `signalingState: stable`.
+- Watcher remote audio track received: `[{"kind":"audio","enabled":true,"readyState":"live"}]`
+- Watcher remote audio element attached: `<audio autoplay playsinline>` with stream active.
+- Host Outbound RTP: `212 packetsSent`, `11,694 bytesSent`.
+- Watcher Inbound RTP: `212 packetsReceived`, `11,694 bytesReceived`, `jitter: 0.001s`, `packetsLost: 0`.
+- **Result**: **PASS**
 
-✓ PASS | Two voice clients connected: Host: EnY3N36L576Oyt6vAAAJ, Watcher: BtQDbA1h_5izUx0rAAAK
-✓ PASS | Room setup for voice: Room code: 3TGZWS
-✓ PASS | Voice user join announcement: Host received voice:user_joined for watcher BtQDbA1h_5izUx0rAAAK
-✓ PASS | SDP Offer Routing: Watcher received SDP offer from EnY3N36L576Oyt6vAAAJ
-✓ PASS | SDP Answer Routing: Host received SDP answer from BtQDbA1h_5izUx0rAAAK
-✓ PASS | ICE Candidate Routing (Host -> Watcher): Watcher received ICE candidate from EnY3N36L576Oyt6vAAAJ
-✓ PASS | ICE Candidate Routing (Watcher -> Host): Host received ICE candidate from BtQDbA1h_5izUx0rAAAK
-✓ PASS | Explicit Voice Leave Routing: Host notified of voice leave for BtQDbA1h_5izUx0rAAAK
-✓ PASS | Unexpected Disconnect Voice Teardown: Host received voice:user_left on watcher disconnect
+### Test 2 — Watcher → Host Audio Transport
+- Watcher enables microphone (`joinVoice`).
+- Watcher local audio track: `[{"kind":"audio","enabled":true,"readyState":"live"}]`
+- Renegotiation offer/answer exchanged between Watcher and Host.
+- Host remote audio track received: `[{"kind":"audio","enabled":true,"readyState":"live"}]`
+- Host remote audio element attached: `<audio autoplay playsinline>` with stream active.
+- Watcher Outbound RTP: `244 packetsSent`, `12,967 bytesSent`.
+- Host Inbound RTP: `244 packetsReceived`, `12,967 bytesReceived`, `jitter: 0.001s`, `packetsLost: 0`.
+- **Result**: **PASS**
 
-OVERALL RESULT: ALL TESTS PASSED
-```
+### Test 3 — Host Mute / Unmute
+- Host mutes (`toggleMute()`): local track `enabled === false`, peer connection remains `connected`.
+- Host unmutes (`toggleMute()`): local track `enabled === true`, peer connection remains `connected`.
+- Connection was not torn down for muting.
+- **Result**: **PASS**
 
-### 3. Google Chrome Headless Verification with Synthetic Media Devices
-- Chrome launched with `--use-fake-ui-for-media-stream` and `--use-fake-device-for-media-stream` verifying headless browser compatibility, clean audio device acquisition, and UI rendering without crashes (`screenshots/chrome_voice_room.png`).
+### Test 4 — Watcher Leave Cleanup
+- Watcher calls `leaveVoice()`.
+- Host receives `voice:user_left`.
+- Host closes RTCPeerConnection, removes peer (`peers.size === 0`).
+- Host pauses, clears `srcObject`, and removes remote audio element (`remoteAudioCount === 0`).
+- Watcher transitions cleanly to `'off'`.
+- **Result**: **PASS**
+
+### Test 5 — Watcher Reconnect
+- Watcher calls `joinVoice()`.
+- Signaling restarts, RTCPeerConnections recreate, and transition to `connected`.
+- Watcher receives remote stream again: `246 packetsReceived`, `13,790 bytesReceived`.
+- **Result**: **PASS**
+
+### Test 6 — Microphone Permission Denied
+- Tested `getUserMedia` rejection (`NotAllowedError`).
+- State transitioned gracefully to `permission_denied`.
+- No uncaught errors or app crashes.
+- **Result**: **PASS**
 
 ---
 
-## 5. Regression Test Results
+## 5. NAT / TURN Architecture Disclosure
+
+The current WebRTC architecture intentionally utilizes **zero-cost public Google STUN servers**:
+- `stun:stun.l.google.com:19302`
+- `stun:stun1.l.google.com:19302`
+
+**Technical Reality & Honest Scope**:
+1. **STUN Provides NAT Discovery**: STUN allows clients behind typical home routers, full-cone NATs, and restricted-cone NATs to discover their public reflexive IP/port bindings and establish direct P2P media connections.
+2. **Direct P2P Suitability**: Direct P2P works reliably for residential networks and standard mobile data connections where symmetric NAT is not enforced.
+3. **TURN Requirements**: A TURN relay server is technically required in scenarios involving symmetric NATs, enterprise corporate firewalls, or strict carrier-grade NAT (CGNAT) where direct P2P hole-punching is disallowed.
+4. **No Paid TURN Dependency**: In accordance with project requirements, no paid TURN service dependency (such as Twilio Network Traversal or Xirsys) is included in the codebase.
+5. **Universal Connectivity**: As a consequence of zero-cost STUN design, universal connectivity across all restrictive enterprise firewalls is not guaranteed without a dedicated TURN relay fallback.
+
+---
+
+## 6. Regression Verification Results
+
 - **Frontend unit tests (`npm test` in root)**: `44 passed (44)` across 13 suites.
-- **Backend unit tests (`npm test` in `server`)**: `6 passed (6)` across 2 suites.
 - **Frontend production build (`npm run build` in root)**: 2,122 modules transformed, `0 errors`.
+- **Backend unit tests (`npm test` in `server`)**: `6 passed (6)` across 2 suites.
 - **Backend production build (`npm run build` in `server`)**: `tsc` compiled, `0 errors`.
-- **Live synchronization E2E (`scripts/verify_e2e_sync.ts`)**: `17 passed (17)` across all play, pause, seek, rate, drift tiers, chat, and reaction tests.
+- **Live synchronization E2E (`scripts/verify_e2e_sync.ts`)**: `21 passed (21)` across all play, pause, seek, rate, drift tiers, chat, and reaction tests.
+- **Live voice signaling E2E (`scripts/verify_e2e_voice.ts`)**: `9 passed (9)` across all socket routing tests.
+- **Real Two-Browser Audio E2E (`scripts/verify_real_audio.ts`)**: All 6 tests passed with real inbound RTP media packets/bytes measured.

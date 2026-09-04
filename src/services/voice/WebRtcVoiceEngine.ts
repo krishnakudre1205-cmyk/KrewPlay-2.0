@@ -19,6 +19,7 @@ export class WebRtcVoiceEngine {
   private localStream: MediaStream | null = null;
   private peers: Map<string, RTCPeerConnection> = new Map();
   private remoteAudios: Map<string, HTMLAudioElement> = new Map();
+  private pendingCandidates: Map<string, RTCIceCandidateInit[]> = new Map();
   private roomCode: string = '';
   private config: RTCConfiguration;
   private onStateChange?: (state: VoiceState, isMuted: boolean) => void;
@@ -45,6 +46,55 @@ export class WebRtcVoiceEngine {
     return this.peers.size;
   }
 
+  public getPeers(): Map<string, RTCPeerConnection> {
+    return this.peers;
+  }
+
+  public getRemoteAudios(): Map<string, HTMLAudioElement> {
+    return this.remoteAudios;
+  }
+
+  public getLocalStream(): MediaStream | null {
+    return this.localStream;
+  }
+
+  public async getStatsSummary(): Promise<Record<string, any>> {
+    const summary: Record<string, any> = {};
+    for (const [peerId, peer] of this.peers.entries()) {
+      let inboundRtp: any = null;
+      let outboundRtp: any = null;
+      try {
+        const stats = await peer.getStats();
+        stats.forEach((report: any) => {
+          if (report.type === 'inbound-rtp' && (report.kind === 'audio' || report.mediaType === 'audio')) {
+            inboundRtp = {
+              packetsReceived: report.packetsReceived || 0,
+              bytesReceived: report.bytesReceived || 0,
+              jitter: report.jitter || 0,
+              packetsLost: report.packetsLost || 0,
+            };
+          } else if (report.type === 'outbound-rtp' && (report.kind === 'audio' || report.mediaType === 'audio')) {
+            outboundRtp = {
+              packetsSent: report.packetsSent || 0,
+              bytesSent: report.bytesSent || 0,
+            };
+          }
+        });
+      } catch (err) {
+        console.warn(`[WebRtcVoiceEngine] Error collecting stats for peer ${peerId}:`, err);
+      }
+
+      summary[peerId] = {
+        connectionState: peer.connectionState,
+        iceConnectionState: peer.iceConnectionState,
+        signalingState: peer.signalingState,
+        inboundRtp,
+        outboundRtp,
+      };
+    }
+    return summary;
+  }
+
   private setState(newState: VoiceState): void {
     if (this.state !== newState) {
       this.state = newState;
@@ -54,8 +104,21 @@ export class WebRtcVoiceEngine {
     }
   }
 
-  public async joinVoice(roomCode: string): Promise<boolean> {
-    this.roomCode = (roomCode || '').toUpperCase().trim();
+  private listenersAttached: boolean = false;
+
+  public initialize(roomCode: string): void {
+    const code = (roomCode || '').toUpperCase().trim();
+    if (this.roomCode === code && this.listenersAttached) {
+      return;
+    }
+    this.roomCode = code;
+    this.setupSocketListeners();
+  }
+
+  public async joinVoice(roomCode?: string): Promise<boolean> {
+    if (roomCode) {
+      this.roomCode = (roomCode || '').toUpperCase().trim();
+    }
     this.setState('requesting_permission');
 
     try {
@@ -86,6 +149,35 @@ export class WebRtcVoiceEngine {
     this.setState('connecting');
     this.setupSocketListeners();
 
+    // Attach local track to any existing peers and renegotiate
+    if (this.peers.size > 0 && this.localStream) {
+      const audioTrack = this.localStream.getAudioTracks()[0];
+      for (const [peerId, peer] of this.peers.entries()) {
+        try {
+          const senders = peer.getSenders ? peer.getSenders() : [];
+          const alreadySending = senders.some((s) => s.track && s.track.kind === 'audio');
+          if (!alreadySending && audioTrack) {
+            peer.addTrack(audioTrack, this.localStream);
+          }
+
+          // Offer renegotiation to peer
+          const offer = await peer.createOffer({
+            offerToReceiveAudio: true,
+            offerToReceiveVideo: false,
+          });
+          await peer.setLocalDescription(offer);
+
+          this.socket.emit('voice:offer', {
+            roomCode: this.roomCode,
+            target: peerId,
+            offer,
+          });
+        } catch (renegotiateErr) {
+          console.warn(`[WebRtcVoiceEngine] Renegotiation error for peer ${peerId}:`, renegotiateErr);
+        }
+      }
+    }
+
     // Notify room of voice participation
     this.socket.emit('voice:join', { roomCode: this.roomCode });
 
@@ -96,8 +188,9 @@ export class WebRtcVoiceEngine {
 
   private setupSocketListeners(): void {
     this.cleanupSocketListeners();
+    this.listenersAttached = true;
 
-    // 1. Peer joined voice channel -> Initiate offer
+    // 1. Peer joined voice channel -> Initiate offer to connect
     this.socket.on('voice:user_joined', async ({ socketId }: { socketId: string }) => {
       if (socketId === this.socket.id || this.peers.has(socketId)) return;
 
@@ -143,6 +236,10 @@ export class WebRtcVoiceEngine {
         }
 
         await peer.setRemoteDescription(new RTCSessionDescription(offer));
+
+        // Drain any ICE candidates received before remote description was set
+        await this.drainPendingCandidates(from, peer);
+
         const answer = await peer.createAnswer();
         await peer.setLocalDescription(answer);
 
@@ -162,6 +259,7 @@ export class WebRtcVoiceEngine {
 
       try {
         await peer.setRemoteDescription(new RTCSessionDescription(answer));
+        await this.drainPendingCandidates(from, peer);
       } catch (err) {
         console.error(`[WebRtcVoiceEngine] Error setting remote description for ${from}:`, err);
       }
@@ -171,6 +269,14 @@ export class WebRtcVoiceEngine {
     this.socket.on('voice:ice_candidate', async ({ from, candidate }: { from: string; candidate: RTCIceCandidateInit }) => {
       const peer = this.peers.get(from);
       if (!peer || !candidate) return;
+
+      if (!peer.remoteDescription || !peer.remoteDescription.type) {
+        if (!this.pendingCandidates.has(from)) {
+          this.pendingCandidates.set(from, []);
+        }
+        this.pendingCandidates.get(from)!.push(candidate);
+        return;
+      }
 
       try {
         await peer.addIceCandidate(new RTCIceCandidate(candidate));
@@ -183,6 +289,18 @@ export class WebRtcVoiceEngine {
     this.socket.on('voice:user_left', ({ socketId }: { socketId: string }) => {
       this.closePeer(socketId);
     });
+  }
+
+  private async drainPendingCandidates(from: string, peer: RTCPeerConnection): Promise<void> {
+    const queued = this.pendingCandidates.get(from) || [];
+    for (const cand of queued) {
+      try {
+        await peer.addIceCandidate(new RTCIceCandidate(cand));
+      } catch (err) {
+        console.warn(`[WebRtcVoiceEngine] Error adding queued ICE candidate from ${from}:`, err);
+      }
+    }
+    this.pendingCandidates.delete(from);
   }
 
   private createPeer(socketId: string): RTCPeerConnection {
@@ -200,11 +318,15 @@ export class WebRtcVoiceEngine {
     peer.onconnectionstatechange = () => {
       const connState = peer.connectionState;
       if (connState === 'connected') {
-        this.setState('connected');
+        if (this.state === 'off' || this.state === 'connecting') {
+          // If we received incoming audio connection without active mic, stay in off or connected
+          if (this.localStream) {
+            this.setState('connected');
+          }
+        }
       } else if (connState === 'disconnected') {
-        // If all peers disconnected, mark disconnected
         const hasConnected = Array.from(this.peers.values()).some((p) => p.connectionState === 'connected');
-        if (!hasConnected && this.peers.size > 0) {
+        if (!hasConnected && this.peers.size > 0 && this.state === 'connected') {
           this.setState('disconnected');
         }
       } else if (connState === 'failed') {
@@ -217,10 +339,12 @@ export class WebRtcVoiceEngine {
       if (!audio) {
         audio = new Audio();
         audio.autoplay = true;
+        (audio as any).playsInline = true;
         this.remoteAudios.set(socketId, audio);
       }
 
-      audio.srcObject = event.streams[0];
+      const stream = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([event.track]);
+      audio.srcObject = stream;
       audio.play().catch((err) => {
         console.warn(`[WebRtcVoiceEngine] Autoplay prevented for peer ${socketId}:`, err);
       });
@@ -232,16 +356,22 @@ export class WebRtcVoiceEngine {
   private closePeer(socketId: string): void {
     const peer = this.peers.get(socketId);
     if (peer) {
-      peer.close();
+      try {
+        peer.close();
+      } catch {}
       this.peers.delete(socketId);
     }
 
     const audio = this.remoteAudios.get(socketId);
     if (audio) {
-      audio.pause();
-      audio.srcObject = null;
+      try {
+        audio.pause();
+        audio.srcObject = null;
+      } catch {}
       this.remoteAudios.delete(socketId);
     }
+
+    this.pendingCandidates.delete(socketId);
   }
 
   public toggleMute(): boolean {
@@ -275,6 +405,7 @@ export class WebRtcVoiceEngine {
       } catch {}
     });
     this.remoteAudios.clear();
+    this.pendingCandidates.clear();
 
     // 3. Stop and release local microphone hardware media tracks
     if (this.localStream) {
@@ -298,6 +429,7 @@ export class WebRtcVoiceEngine {
   }
 
   private cleanupSocketListeners(): void {
+    this.listenersAttached = false;
     this.socket.off('voice:user_joined');
     this.socket.off('voice:offer');
     this.socket.off('voice:answer');

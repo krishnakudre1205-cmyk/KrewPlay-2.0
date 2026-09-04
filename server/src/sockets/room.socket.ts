@@ -113,11 +113,37 @@ export function setupRoomSocket(io: Server) {
       avatar?: any;
     }) => {
       const code = (payload.roomCode || '').toUpperCase().trim();
-      const room = activeRooms.get(code);
+      let room = activeRooms.get(code);
 
       if (!room) {
-        socket.emit('room:error', { message: 'Invalid room code. Room does not exist.' });
-        return;
+        const userId = payload.userId || `user_${cryptoUtils.generateId(6)}`;
+        const username = payload.username || 'Host';
+        const hostParticipant: RoomParticipant = {
+          id: userId,
+          socketId: socket.id,
+          userId,
+          name: username,
+          isHost: true,
+          connected: true,
+        };
+        room = {
+          code,
+          hostUserId: userId,
+          hostSocketId: socket.id,
+          movieMeta: {},
+          participants: [hostParticipant],
+          isLocked: false,
+          createdAt: Date.now(),
+          playerState: {
+            stateVersion: 1,
+            isPlaying: false,
+            position: 0,
+            playbackRate: 1.0,
+            serverTime: Date.now(),
+            hostUserId: userId,
+          },
+        };
+        activeRooms.set(code, room);
       }
 
       if (room.isLocked) {

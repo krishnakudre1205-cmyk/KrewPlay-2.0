@@ -96,13 +96,20 @@ export default function Room() {
       setVoiceState(state);
       setIsVoiceMuted(isMuted);
     });
+    if (roomCode) {
+      engine.initialize(roomCode);
+    }
     voiceEngineRef.current = engine;
+    (window as any).__voiceEngine = engine;
 
     return () => {
       engine.leaveVoice();
       voiceEngineRef.current = null;
+      if ((window as any).__voiceEngine === engine) {
+        delete (window as any).__voiceEngine;
+      }
     };
-  }, []);
+  }, [roomCode]);
 
   // Authoritative Sync Telemetry
   const [telemetry, setTelemetry] = useState<SyncTelemetryData>({
