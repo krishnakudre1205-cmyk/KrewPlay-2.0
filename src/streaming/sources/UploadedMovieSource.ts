@@ -1,5 +1,5 @@
 import { BaseMovieSource } from './MovieSource';
-import { MovieRendition, SubtitleTrack } from '../../types';
+import { MovieRendition, SubtitleTrack, AudioTrack } from '../../types';
 
 export class UploadedMovieSource extends BaseMovieSource {
   private videoUrl: string;
@@ -13,9 +13,10 @@ export class UploadedMovieSource extends BaseMovieSource {
     manifestUrl: string | null = null,
     processingStatus: string = 'ready_original_only',
     renditions: MovieRendition[] = [],
-    subtitles: SubtitleTrack[] = []
+    subtitles: SubtitleTrack[] = [],
+    audioTracks: AudioTrack[] = []
   ) {
-    super(id, title, 'upload', subtitles);
+    super(id, title, 'upload', subtitles, audioTracks);
     this.videoUrl = videoUrl;
     this.manifestUrl = manifestUrl;
     this.processingStatus = processingStatus;

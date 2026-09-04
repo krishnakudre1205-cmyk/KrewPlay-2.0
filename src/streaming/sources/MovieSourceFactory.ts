@@ -7,6 +7,7 @@ import { MovieSourceConfig } from '../../types';
 export class MovieSourceFactory {
   public static createSource(config: MovieSourceConfig): IMovieSource {
     const subtitles = config.subtitles || [];
+    const audioTracks = config.audioTracks || [];
 
     switch (config.sourceType) {
       case 'upload':
@@ -17,7 +18,8 @@ export class MovieSourceFactory {
           config.manifestUrl || null,
           config.processingStatus || 'ready_original_only',
           config.renditions || [],
-          subtitles
+          subtitles,
+          audioTracks
         );
 
       case 'url':
@@ -26,7 +28,8 @@ export class MovieSourceFactory {
           config.title,
           config.sourceUrl || '',
           config.renditions || [],
-          subtitles
+          subtitles,
+          audioTracks
         );
 
       case 'local':
@@ -37,7 +40,8 @@ export class MovieSourceFactory {
           config.id,
           config.localFile,
           config.renditions || [],
-          subtitles
+          subtitles,
+          audioTracks
         );
 
       default:

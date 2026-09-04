@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   MessageSquare,
@@ -23,7 +23,7 @@ import { Avatar } from '../../components/room/Avatar';
 import { socket } from '../../services/socket';
 import { apiClient } from '../../services/api';
 import { toast } from 'react-hot-toast';
-import { ChatMessage, EmojiReaction, SyncTelemetryData, AbrQuality, RoomMovieMeta, AuthoritativePlayerState, VoiceState } from '../../types';
+import { ChatMessage, EmojiReaction, SyncTelemetryData, AbrQuality, RoomMovieMeta, AuthoritativePlayerState, VoiceState, AudioTrack } from '../../types';
 import { VideoPlayer } from '../../components/player/VideoPlayer';
 import { PlaybackSyncEngine } from '../../sync/PlaybackSyncEngine';
 import { WebRtcVoiceEngine } from '../../services/voice/WebRtcVoiceEngine';
@@ -69,7 +69,14 @@ export default function Room() {
   const [movieMeta, setMovieMeta] = useState<RoomMovieMeta | null>(() => {
     if (!roomCode) return null;
     const saved = localStorage.getItem(`room_movie_${roomCode}`);
-    return saved ? JSON.parse(saved) : null;
+    if (!saved) return null;
+    try {
+      let parsed = JSON.parse(saved);
+      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
   });
   const [theme] = useState('default');
   const [isLocked, setIsLocked] = useState(false);
@@ -106,6 +113,22 @@ export default function Room() {
       delete (window as any).__setSelectedSubtitleId;
     };
   }, [selectedSubtitleId]);
+
+  // Phase 5E: Audio Track Presentation State (Local Presentation Preference)
+  const [availableAudioTracks, setAvailableAudioTracks] = useState<AudioTrack[]>([]);
+  const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<string | null>(null);
+  const [showAudioMenu, setShowAudioMenu] = useState(false);
+
+  useEffect(() => {
+    (window as any).__availableAudioTracks = availableAudioTracks;
+    (window as any).__selectedAudioTrackId = selectedAudioTrackId;
+    (window as any).__setSelectedAudioTrackId = setSelectedAudioTrackId;
+    return () => {
+      delete (window as any).__availableAudioTracks;
+      delete (window as any).__selectedAudioTrackId;
+      delete (window as any).__setSelectedAudioTrackId;
+    };
+  }, [availableAudioTracks, selectedAudioTrackId]);
 
   useEffect(() => {
     const engine = new WebRtcVoiceEngine(socket, (state, isMuted) => {
@@ -150,6 +173,7 @@ export default function Room() {
         manifestUrl: movieMeta.manifestUrl,
         processingStatus: movieMeta.manifestUrl ? 'ready_adaptive' : 'ready_original_only',
         subtitles: movieMeta.subtitles || [],
+        audioTracks: movieMeta.audioTracks || [],
       });
     }
     if (movieMeta?.sourceType === 'url') {
@@ -159,6 +183,7 @@ export default function Room() {
         sourceType: 'url',
         sourceUrl: movieMeta.videoUrl || '',
         subtitles: movieMeta.subtitles || [],
+        audioTracks: movieMeta.audioTracks || [],
       });
     }
     if (movieMeta?.sourceType === 'local' && movieMeta.videoUrl) {
@@ -168,6 +193,7 @@ export default function Room() {
         sourceType: 'local',
         sourceUrl: movieMeta.videoUrl,
         subtitles: movieMeta.subtitles || [],
+        audioTracks: movieMeta.audioTracks || [],
       });
     }
     // Default fallback sample stream
@@ -177,21 +203,42 @@ export default function Room() {
       sourceType: 'url',
       sourceUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
       subtitles: movieMeta?.subtitles || [],
+      audioTracks: movieMeta?.audioTracks || [],
     });
   }, [movieMeta]);
 
-  // Fetch updated subtitles from backend if uploaded movie
+  // Fetch updated subtitles and audio tracks from backend if uploaded movie
   useEffect(() => {
-    if (movieMeta?.movieId && movieMeta.sourceType === 'upload' && (!movieMeta.subtitles || movieMeta.subtitles.length === 0)) {
+    if (movieMeta?.movieId && movieMeta.sourceType === 'upload' && (!movieMeta.subtitles || movieMeta.subtitles.length === 0 || !movieMeta.audioTracks || movieMeta.audioTracks.length === 0)) {
       apiClient.get(`/movies/${movieMeta.movieId}`)
         .then((res) => {
-          if (res.data?.subtitles?.length) {
-            setMovieMeta((prev) => prev ? { ...prev, subtitles: res.data.subtitles } : prev);
+          if (res.data) {
+            setMovieMeta((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    subtitles: res.data.subtitles?.length ? res.data.subtitles : prev.subtitles,
+                    audioTracks: res.data.audioTracks?.length ? res.data.audioTracks : prev.audioTracks,
+                  }
+                : prev
+            );
           }
         })
         .catch(() => {});
     }
   }, [movieMeta?.movieId, movieMeta?.sourceType]);
+
+  // Synchronize available audio tracks from movieSource if defined
+  useEffect(() => {
+    const srcTracks = movieSource.getAudioTracks();
+    if (srcTracks && srcTracks.length > 0) {
+      setAvailableAudioTracks(srcTracks);
+      if (!selectedAudioTrackId) {
+        const def = srcTracks.find((t) => t.default) || srcTracks[0];
+        setSelectedAudioTrackId(def.id);
+      }
+    }
+  }, [movieSource]);
 
   // Initialize Socket and Sync Engine
   useEffect(() => {
@@ -206,7 +253,13 @@ export default function Room() {
     socket.on('room:state', (data) => {
       setParticipants(data.participants || []);
       if (data.movieMeta) {
-        setMovieMeta(data.movieMeta);
+        let meta = data.movieMeta;
+        if (typeof meta === 'string') {
+          try { meta = JSON.parse(meta); } catch {}
+        }
+        if (meta && (meta.sourceType || meta.videoUrl || meta.manifestUrl)) {
+          setMovieMeta(meta);
+        }
       }
       const myId = socket.id;
       const isRoomHost = data.hostSocketId ? data.hostSocketId === myId : data.isHost;
@@ -215,7 +268,15 @@ export default function Room() {
 
     socket.on('room:join_success', (data) => {
       setIsHost(data.isHost);
-      if (data.movieMeta) setMovieMeta(data.movieMeta);
+      if (data.movieMeta) {
+        let meta = data.movieMeta;
+        if (typeof meta === 'string') {
+          try { meta = JSON.parse(meta); } catch {}
+        }
+        if (meta && (meta.sourceType || meta.videoUrl || meta.manifestUrl)) {
+          setMovieMeta(meta);
+        }
+      }
       if (data.roomState?.participants) setParticipants(data.roomState.participants);
     });
 
@@ -268,6 +329,14 @@ export default function Room() {
       socket.off('room:reaction');
     };
   }, [roomCode, currentUser, isHost]);
+
+  const handleVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    if (el) {
+      setDuration(el.duration || 0);
+      syncEngineRef.current?.setVideoElement(el);
+    }
+  }, []);
 
   const handleTogglePlay = () => {
     if (!isHost) {
@@ -422,13 +491,18 @@ export default function Room() {
             <VideoPlayer
               source={movieSource}
               selectedSubtitleId={selectedSubtitleId}
-              onVideoRef={(el) => {
-                videoRef.current = el;
-                if (el) {
-                  setDuration(el.duration || 0);
-                  syncEngineRef.current?.setVideoElement(el);
+              selectedAudioTrackId={selectedAudioTrackId}
+              onAudioTracksLoaded={(tracks) => {
+                setAvailableAudioTracks(tracks);
+                if (tracks.length > 0 && !selectedAudioTrackId) {
+                  const def = tracks.find((t) => t.default) || tracks[0];
+                  setSelectedAudioTrackId(def.id);
                 }
               }}
+              onAudioTrackChange={(track) => {
+                setSelectedAudioTrackId((prev) => (prev === track.id ? prev : track.id));
+              }}
+              onVideoRef={handleVideoRef}
               onPlay={() => {
                 if (isHost) syncEngineRef.current?.sendHostCommand('play');
               }}
@@ -574,6 +648,64 @@ export default function Room() {
                       </div>
                     )}
                   </div>
+
+                  {/* Phase 5E: Audio Track Selector (Local Presentation Preference) */}
+                  {availableAudioTracks.length > 0 && (
+                    <div className="relative">
+                      <button
+                        id="audio-track-selector-btn"
+                        onClick={() => {
+                          if (availableAudioTracks.length > 1) {
+                            setShowAudioMenu((prev) => !prev);
+                          }
+                        }}
+                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all ${
+                          availableAudioTracks.length > 1
+                            ? 'cursor-pointer bg-burgundy-900/60 border-burgundy-800 text-lavender-300 hover:text-white hover:bg-burgundy-800'
+                            : 'cursor-default bg-burgundy-900/40 border-burgundy-800/60 text-lavender-300'
+                        }`}
+                        title={availableAudioTracks.length > 1 ? 'Audio Track (Local)' : `Audio Track: ${availableAudioTracks[0]?.label}`}
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        <span id="current-audio-track-label">
+                          {availableAudioTracks.find((a) => a.id === selectedAudioTrackId || a.language === selectedAudioTrackId)?.label ||
+                           availableAudioTracks[0]?.label ||
+                           'Audio'}
+                        </span>
+                      </button>
+
+                      {showAudioMenu && availableAudioTracks.length > 1 && (
+                        <div id="audio-menu-dropdown" className="absolute bottom-full right-0 mb-2 w-48 bg-burgundy-950/95 border border-burgundy-800 rounded-2xl p-1.5 shadow-2xl backdrop-blur-md z-30 flex flex-col gap-1">
+                          <div className="px-3 py-1.5 text-[10px] font-bold text-lavender-400/60 uppercase tracking-wider border-b border-burgundy-900/40">
+                            Audio Track (Local)
+                          </div>
+                          {availableAudioTracks.map((track) => {
+                            const isSelected = selectedAudioTrackId === track.id || selectedAudioTrackId === track.language;
+                            return (
+                              <button
+                                key={track.id}
+                                id={`audio-opt-${track.language || track.id}`}
+                                data-audio-id={track.id}
+                                data-audio-lang={track.language}
+                                onClick={() => {
+                                  setSelectedAudioTrackId(track.id);
+                                  setShowAudioMenu(false);
+                                }}
+                                className={`flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-maroon-700/50 text-white font-bold'
+                                    : 'text-lavender-300 hover:bg-burgundy-900/60 hover:text-white'
+                                }`}
+                              >
+                                <span>{track.label}</span>
+                                {isSelected && <Check className="w-3.5 h-3.5 text-lavender-300" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Theatre Mode Toggle */}
                   <button

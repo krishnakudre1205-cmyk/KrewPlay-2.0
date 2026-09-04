@@ -15,7 +15,7 @@ Visual identity remains **100% faithful to KrewPlay 1.x** with the authentic bur
 | **Phase 5B: Hardened Chat** | **VERIFIED** | Realtime bidirectional message delivery, message ordering, timestamps, and quick status pills. Verified in live socket E2E suite (`scripts/verify_e2e_sync.ts`). |
 | **Phase 5C: Hardened Reactions** | **VERIFIED** | Realtime emoji reaction broadcast (`👍`, `😂`, `🍿`, `🔥`, etc.) with floating bounce animation overlay and auto-cleanup. Verified in live socket E2E suite (`scripts/verify_e2e_sync.ts`). |
 | **Phase 5D: Subtitles** | **VERIFIED** | Real WebVTT (.vtt) track loading, HTML5 TextTrack integration, subtitle on/off, multi-language switching (English/Hindi), seek playhead synchronization, and client-local presentation isolation verified across two independent Chrome browser instances with captured screenshots. |
-| **Phase 5E: Audio Tracks** | **NOT IMPLEMENTED** | Multi-audio representation switching pending Phase 5E. |
+| **Phase 5E: Audio Tracks** | **VERIFIED** | Real media-track switching via DASH AdaptationSets and dash.js runtime API. Verified across two independent Chrome browser instances with multi-track discovery, language switching (English $\leftrightarrow$ Hindi), seek persistence, ABR quality decoupling, subtitle coexistence, WebRTC voice independence, and two-browser presentation isolation (`scripts/verify_audio_tracks.ts`). |
 
 ---
 
@@ -235,3 +235,100 @@ Captured artifacts in IDE artifact storage:
 - `screenshots/chrome_subtitles_hindi.png`
 - `screenshots/chrome_subtitles_seek.png`
 - `screenshots/chrome_subtitles_watcher.png`
+
+---
+
+## 8. Multiple Audio Track Architecture (Phase 5E)
+
+### Classification: VERIFIED
+
+### Architecture & Conceptual Hierarchy
+Audio tracks in KrewPlay 2.0 represent real media-track switching at the decoder and media pipeline level. For adaptive DASH movies, audio streams are structured as distinct AdaptationSets inside the MPEG-DASH MPD:
+
+```text
+MPD (Media Presentation Description)
+│
+├── Video AdaptationSet (id="0", contentType="video")
+│      ├── 360p  (Representation 0)
+│      ├── 480p  (Representation 1)
+│      ├── 720p  (Representation 2)
+│      └── 1080p (Representation 3)
+│
+└── Audio AdaptationSets (contentType="audio")
+       ├── AdaptationSet (id="1", lang="eng", codecs="mp4a.40.2") -> English
+       └── AdaptationSet (id="2", lang="hin", codecs="mp4a.40.2") -> Hindi
+```
+
+### Complete Decoupling from Video ABR Authority
+- **ABR Authority**: The `KrewPlay AbrController` is the **exclusive authority** for video bitrate, resolution, throughput estimation, and video representation switching.
+- **Audio Independence**: Audio track selection does **NOT** create, modify, or interfere with any video ABR decisions. Switching audio language from English to Hindi alters only the active audio `AdaptationSet` / audio `SourceBuffer` without disrupting video segment downloads, throughput measurements, or buffer controllers.
+
+### AudioTrack Data Model
+Internal dash.js objects are sanitized and never leaked to UI components. The domain model:
+
+```typescript
+export interface AudioTrack {
+  id: string;          // e.g. '1', '2'
+  label: string;       // e.g. 'English', 'Hindi', 'Marathi'
+  language: string;    // Standard ISO 639-1 code (e.g. 'en', 'hi', 'mr')
+  kind?: string;       // e.g. 'main', 'commentary'
+  default?: boolean;   // true if primary track
+  role?: string;       // e.g. 'main', 'alternate'
+  accessibility?: string;
+  codec?: string;      // e.g. 'audio/mp4;codecs="mp4a.40.2"'
+}
+```
+
+### AudioTrackManager Normalization
+- Converts arbitrary 2-letter, 3-letter, or verbal language identifiers (`en`, `eng`, `english`, `hi`, `hin`, `hindi`, `mr`, `mar`, `marathi`) into standardized ISO 639-1 codes and human-friendly display titles.
+- Normalizes fallback tracks and filters null/invalid metadata.
+
+### DASH Playback Adapter Integration (`DashPlaybackAdapter`)
+- Exposes clean methods without exposing `dash.js` internals:
+  - `getAudioTracks(): AudioTrack[]`: Reads and normalizes tracks from `player.getTracksFor('audio')`.
+  - `getCurrentAudioTrack(): AudioTrack | null`: Identifies the active audio track from `player.getCurrentTrackFor('audio')` with resilient fallback to selected/default track during initial buffering.
+  - `selectAudioTrack(trackIdOrLang: string): boolean`: Finds matching `mediaInfo` by track ID or normalized language and invokes `player.setCurrentTrack(mediaInfo)`.
+- Listens to `STREAM_INITIALIZED` and `TRACK_CHANGE_RENDERED` to keep track collections and active selections strictly synchronized.
+
+### Native HTML5 Fallback
+- For direct MP4 streams, queries browser `HTMLVideoElement.audioTracks`.
+- If unsupported by the browser (as with standard native Chrome MP4 elements which lack multi-track switching APIs), the selector displays the single native audio track without inventing phantom options.
+
+### Player UI Integration (KrewPlay 1.x Cinematic Aesthetics)
+- The audio selector button (`#audio-track-selector-btn`) is positioned adjacent to the subtitle button in the player control bar.
+- Uses authentic KrewPlay 1.x visual styling: burgundy background (`bg-burgundy-900/60`), maroon accents (`border-burgundy-800`), Outfit typography, and genuine `Volume2` icons.
+- **Single-Track Behavior**: If a video contains only one audio track, the button displays the current track label (`Volume2 English`) and disables the dropdown without suggesting non-existent alternative languages.
+- **Multi-Track Behavior**: If multiple tracks exist, clicking opens the `#audio-menu-dropdown` popover listing genuinely available audio tracks with active checkmark indicators.
+
+### Watch Room Synchronization & Presentation Isolation
+- **Local Presentation Preference**: Audio language selection is strictly **local to each user**.
+- Changing audio track does **NOT** emit a playback command over Socket.IO.
+- Playback synchronization (`PlaybackSyncEngine`) remains responsible solely for `play`, `pause`, `seek`, and `playbackRate`.
+- **Result**: Host can listen to English while Watcher listens to Hindi simultaneously on the same synchronized movie.
+
+### WebRTC Voice Channel Separation
+- Movie audio is decoded through DASH/MSE into the HTML5 video element.
+- WebRTC voice audio is transmitted through `RTCPeerConnection` remote media streams into dedicated audio elements.
+- Changing movie audio language does not affect room voice communication, and muting microphone or room voice does not mute movie audio.
+
+### Dual-Browser Automated Runtime Verification (`scripts/verify_audio_tracks.ts`)
+Verification was conducted using two actual Chrome browser instances running against a live watch room with real dual-audio DASH media:
+
+| Step | Verification Check | Status | Runtime Observations |
+| :--- | :--- | :--- | :--- |
+| **1** | Multi-audio track discovery (English & Hindi) | **PASS** | Detected 2 distinct audio tracks in MPD: English (`id="1"`, `lang="en"`, `mp4a.40.2`) and Hindi (`id="2"`, `lang="hi"`, `mp4a.40.2`). |
+| **2** | Open audio track selector | **PASS** | `#audio-track-selector-btn` clicked; burgundy dropdown `#audio-menu-dropdown` opened. |
+| **3** | Initial audio track is English | **PASS** | Active initial track verified as English (`id="1"`, `lang="en"`). |
+| **4** | Switch to Hindi audio track | **PASS** | Switched to Hindi; dash.js active track changed to Hindi (`id="2"`, `lang="hi"`). Screenshot captured: `chrome_audio_hindi_selected.png`. |
+| **5** | Switch back to English audio track | **PASS** | Switched back to English; dash.js active track returned to English (`id="1"`, `lang="en"`). |
+| **6** | Audio selection persistence across seek | **PASS** | Selected Hindi and executed host seek to `t=3.5s`; Hindi remained active after playhead seek (`currentTime=4.85s`, `lang="hi"`). |
+| **7** | Audio selection decoupled from ABR video quality | **PASS** | Changed video quality dropdown; audio track remained Hindi without disruption. |
+| **8** | Subtitle system coexistence | **PASS** | Enabled WebVTT English subtitles while playing Hindi audio; both systems rendered concurrently without conflict. |
+| **9** | WebRTC voice independence from movie audio | **PASS** | Joined WebRTC voice channel; voice connected and movie audio remained unmuted and active. |
+| **10** | Two-Browser independent audio selection | **PASS** | Host selected English (`id="1"`), Watcher selected Hindi (`id="2"`). Screenshots captured: `chrome_audio_host_english.png`, `chrome_audio_watcher_hindi.png`. |
+| **11** | Playback sync preserves independent local audio preferences | **PASS** | Host executed play/pause/seek sync commands; Watcher remained on Hindi without being overwritten. |
+| **12** | Single-track media handling | **PASS** | Loaded single-track movie; button displayed `English` only, dropdown remained disabled, and no phantom languages were invented. Screenshot captured: `chrome_audio_single_track.png`. |
+
+### Honest Browser Limitations
+- **HTML5 Native MP4 Multi-Audio**: Most desktop browsers (including Chromium/Google Chrome) do not provide a standard public API for switching audio tracks inside a multiplexed single `.mp4` file via standard `<video>` tags without MSE. When playing raw MP4s without DASH, KrewPlay 2.0 gracefully displays the native track label and disables the dropdown rather than faking track switching or reloading the source destructively. Full multi-track switching is supported natively via MPEG-DASH / MSE.
+

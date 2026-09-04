@@ -3,6 +3,12 @@ import { DashPlaybackAdapter } from './DashPlaybackAdapter';
 import { UploadedMovieSource } from '../sources/UploadedMovieSource';
 
 vi.mock('dashjs', () => {
+  let currentAudioTrack: any = { id: '0', lang: 'eng', codec: 'mp4a.40.2' };
+  const audioTracks = [
+    { id: '0', lang: 'eng', codec: 'mp4a.40.2', labels: [{ text: 'English' }] },
+    { id: '1', lang: 'hin', codec: 'mp4a.40.2', labels: [{ text: 'Hindi' }] },
+  ];
+
   const mockPlayer = {
     updateSettings: vi.fn(),
     on: vi.fn(),
@@ -12,13 +18,22 @@ vi.mock('dashjs', () => {
       { qualityIndex: 1, bitrate: 2500000, height: 720 },
     ],
     setQualityFor: vi.fn(),
+    getTracksFor: (type: string) => (type === 'audio' ? audioTracks : []),
+    getCurrentTrackFor: (type: string) => (type === 'audio' ? currentAudioTrack : null),
+    setCurrentTrack: vi.fn((t: any) => {
+      currentAudioTrack = t;
+    }),
     reset: vi.fn(),
   };
 
   const mpFunc = () => ({
     create: () => mockPlayer,
   });
-  (mpFunc as any).events = { FRAGMENT_LOADING_COMPLETED: 'fragmentLoadingCompleted' };
+  (mpFunc as any).events = {
+    FRAGMENT_LOADING_COMPLETED: 'fragmentLoadingCompleted',
+    STREAM_INITIALIZED: 'streamInitialized',
+    TRACK_CHANGE_RENDERED: 'trackChangeRendered',
+  };
 
   return {
     default: {
@@ -63,6 +78,19 @@ describe('Sub-Phase 2: DashPlaybackAdapter & KrewPlay ABR Integration', () => {
 
     // Verify KrewPlay ABR decision delegation
     adapter.updateQualityFromKrewPlayAbr(20);
+
+    // Verify audio track discovery
+    const audioTracks = adapter.getAudioTracks();
+    expect(audioTracks).toHaveLength(2);
+    expect(audioTracks[0].label).toBe('English');
+    expect(audioTracks[0].language).toBe('en');
+    expect(audioTracks[1].label).toBe('Hindi');
+    expect(audioTracks[1].language).toBe('hi');
+
+    // Verify audio track selection
+    const switched = adapter.selectAudioTrack('hin');
+    expect(switched).toBe(true);
+    expect(adapter.getCurrentAudioTrack()?.language).toBe('hi');
 
     adapter.cleanup();
     expect(adapter.getIsMseActive()).toBe(false);

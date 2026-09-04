@@ -22,6 +22,17 @@ const MASTER_LADDER: TargetRendition[] = [
 ];
 
 export class VideoWorker {
+  public static getFfmpegCommand(): string {
+    if (process.env.FFMPEG_PATH && fs.existsSync(process.env.FFMPEG_PATH)) {
+      return `"${process.env.FFMPEG_PATH}"`;
+    }
+    const imageioFfmpeg = 'C:\\Users\\Krishna\\AppData\\Local\\Programs\\Python\\Python310\\lib\\site-packages\\imageio_ffmpeg\\binaries\\ffmpeg-win-x86_64-v7.1.exe';
+    if (fs.existsSync(imageioFfmpeg)) {
+      return `"${imageioFfmpeg}"`;
+    }
+    return 'ffmpeg';
+  }
+
   static async processVideoJob(movieId: string, inputFilePath: string): Promise<void> {
     console.log(`[VideoWorker] Starting processing job for movie ID: ${movieId}`);
     await MovieRepository.updateStatus(movieId, 'processing', 10);
@@ -29,8 +40,9 @@ export class VideoWorker {
     try {
       // 1. Check if FFmpeg CLI is installed on backend server
       let hasFfmpeg = true;
+      const ffmpegCmd = this.getFfmpegCommand();
       try {
-        await execPromise('ffmpeg -version');
+        await execPromise(`${ffmpegCmd} -version`);
       } catch {
         hasFfmpeg = false;
       }
@@ -124,13 +136,29 @@ export class VideoWorker {
     }
   }
 
-  private static generateDashManifest(manifestPath: string, renditions: any[]): void {
-    const periodContent = renditions
+  public static generateDashManifest(
+    manifestPath: string,
+    renditions: any[],
+    audioTracks: any[] = []
+  ): void {
+    const videoContent = renditions
       .map(
         (r, idx) => `
-    <AdaptationSet id="${idx}" mimeType="video/mp4" codecs="avc1.42E01E" width="${r.width}" height="${r.height}">
+    <AdaptationSet id="${idx}" contentType="video" mimeType="video/mp4" codecs="avc1.42E01E" width="${r.width}" height="${r.height}" subsegmentAlignment="true">
       <Representation id="${r.resolution}" bandwidth="${r.bitrate}">
         <BaseURL>${r.resolution}/stream.mp4</BaseURL>
+      </Representation>
+    </AdaptationSet>`
+      )
+      .join('');
+
+    const audioContent = audioTracks
+      .map(
+        (a, idx) => `
+    <AdaptationSet id="audio_${a.id || idx}" contentType="audio" mimeType="audio/mp4" codecs="${a.codec || 'mp4a.40.2'}" lang="${a.language || 'en'}" subsegmentAlignment="true">
+      <Representation id="audio_${a.id || idx}_rep" bandwidth="128000" audioSamplingRate="44100">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>
+        <BaseURL>${a.url || `audio_${a.language || 'en'}.mp4`}</BaseURL>
       </Representation>
     </AdaptationSet>`
       )
@@ -139,7 +167,8 @@ export class VideoWorker {
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static">
   <Period>
-    ${periodContent}
+    ${videoContent}
+    ${audioContent}
   </Period>
 </MPD>`;
 

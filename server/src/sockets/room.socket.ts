@@ -20,6 +20,17 @@ export interface SubtitleTrack {
   default?: boolean;
 }
 
+export interface AudioTrackData {
+  id: string;
+  label: string;
+  language: string;
+  kind?: string;
+  default?: boolean;
+  role?: string;
+  accessibility?: string;
+  codec?: string;
+}
+
 export interface RoomMovieMeta {
   movieId?: string;
   movieName?: string;
@@ -27,6 +38,7 @@ export interface RoomMovieMeta {
   manifestUrl?: string;
   videoUrl?: string;
   subtitles?: SubtitleTrack[];
+  audioTracks?: AudioTrackData[];
 }
 
 export interface AuthoritativePlayerState {

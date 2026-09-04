@@ -34,6 +34,15 @@ export class MovieController {
             } catch {}
           }
 
+          let audioTracks: any[] = [];
+          if (m.audio_tracks_json) {
+            try {
+              audioTracks = JSON.parse(m.audio_tracks_json);
+            } catch {
+              audioTracks = [];
+            }
+          }
+
           return {
             id: m.id,
             title: m.title,
@@ -46,6 +55,7 @@ export class MovieController {
             processingProgress: m.processing_progress || 100,
             renditions,
             subtitles,
+            audioTracks,
             fileSize: m.file_size,
             createdAt: m.created_at,
           };
@@ -89,6 +99,15 @@ export class MovieController {
         } catch {}
       }
 
+      let audioTracks: any[] = [];
+      if (movie.audio_tracks_json) {
+        try {
+          audioTracks = JSON.parse(movie.audio_tracks_json);
+        } catch {
+          audioTracks = [];
+        }
+      }
+
       res.json({
         id: movie.id,
         title: movie.title,
@@ -101,6 +120,7 @@ export class MovieController {
         processingProgress: movie.processing_progress || 100,
         renditions,
         subtitles,
+        audioTracks,
       });
     } catch (err: any) {
       res.status(500).json({ message: err.message });

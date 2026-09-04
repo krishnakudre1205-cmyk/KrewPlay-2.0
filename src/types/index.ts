@@ -35,6 +35,17 @@ export interface SubtitleTrack {
   default?: boolean;
 }
 
+export interface AudioTrack {
+  id: string;
+  label: string;
+  language: string;
+  kind?: string;
+  default?: boolean;
+  role?: string;
+  accessibility?: string;
+  codec?: string;
+}
+
 export interface MovieSourceConfig {
   id: string;
   title: string;
@@ -46,6 +57,7 @@ export interface MovieSourceConfig {
   posterUrl?: string;
   renditions?: MovieRendition[];
   subtitles?: SubtitleTrack[];
+  audioTracks?: AudioTrack[];
 }
 
 export interface Movie {
@@ -64,7 +76,7 @@ export interface Movie {
   processingProgress?: number;
   renditions?: MovieRendition[];
   subtitles?: SubtitleTrack[];
-  audioTracks?: { index: number; language?: string; title?: string; codec?: string }[];
+  audioTracks?: AudioTrack[];
   subtitleTracks?: { index: number; language?: string; title?: string; codec?: string; url?: string }[];
   fileSize?: number;
   createdAt?: string;
@@ -123,6 +135,7 @@ export interface RoomMovieMeta {
   manifestUrl?: string;
   videoUrl?: string;
   subtitles?: SubtitleTrack[];
+  audioTracks?: AudioTrack[];
 }
 
 export interface AuthoritativePlayerState {

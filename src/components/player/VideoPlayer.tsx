@@ -5,11 +5,12 @@ import { LocalFileSource } from '../../streaming/sources/LocalFileSource';
 import { DashPlaybackAdapter } from '../../streaming/dash/DashPlaybackAdapter';
 import { LocalMsePlayer } from '../../streaming/local/LocalMsePlayer';
 import { AbrController } from '../../streaming/AbrController';
-import { SubtitleTrack } from '../../types';
+import { SubtitleTrack, AudioTrack } from '../../types';
 
 export interface VideoPlayerProps {
   source: IMovieSource;
   selectedSubtitleId?: string | null;
+  selectedAudioTrackId?: string | null;
   autoPlay?: boolean;
   onTimeUpdate?: (currentTime: number) => void;
   onEnded?: () => void;
@@ -18,11 +19,14 @@ export interface VideoPlayerProps {
   onSeek?: (currentTime: number) => void;
   onVideoRef?: (el: HTMLVideoElement | null) => void;
   onSubtitlesLoaded?: (tracks: SubtitleTrack[]) => void;
+  onAudioTracksLoaded?: (tracks: AudioTrack[]) => void;
+  onAudioTrackChange?: (track: AudioTrack) => void;
 }
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   source,
   selectedSubtitleId = 'off',
+  selectedAudioTrackId,
   autoPlay = false,
   onTimeUpdate,
   onEnded,
@@ -31,6 +35,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onSeek,
   onVideoRef,
   onSubtitlesLoaded,
+  onAudioTracksLoaded,
+  onAudioTrackChange,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playbackTech, setPlaybackTech] = useState<string>('Native HTTP Range');
@@ -39,6 +45,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const abrControllerRef = useRef<AbrController>(new AbrController());
 
   const subtitleTracks = source ? source.getSubtitles() : [];
+  const sourceAudioTracks = source ? source.getAudioTracks() : [];
 
   useEffect(() => {
     if (onSubtitlesLoaded) {
@@ -47,10 +54,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [source, onSubtitlesLoaded]);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (onVideoRef) {
-      onVideoRef(video);
+    if (onAudioTracksLoaded && sourceAudioTracks.length > 0) {
+      onAudioTracksLoaded(sourceAudioTracks);
     }
+  }, [source, onAudioTracksLoaded]);
+
+  // Notify parent of video element reference
+  useEffect(() => {
+    if (onVideoRef && videoRef.current) {
+      onVideoRef(videoRef.current);
+    }
+  }, [onVideoRef]);
+
+  const sourceId = source?.getId();
+  const sourceType = source?.getSourceType();
+
+  useEffect(() => {
+    const video = videoRef.current;
     if (!video || !source) return;
 
     // Clean up previous playback adapters
@@ -59,16 +79,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       dashAdapterRef.current = null;
     }
 
-    const sourceType = source.getSourceType();
-
     if (sourceType === 'upload') {
       const uploadSource = source as UploadedMovieSource;
       if (uploadSource.isAdaptiveReady()) {
         const adapter = new DashPlaybackAdapter(abrControllerRef.current);
-        const success = adapter.initialize(uploadSource, video);
+        const success = adapter.initialize(uploadSource, video, (state) => {
+          if (state.audioTracks && state.audioTracks.length > 0 && onAudioTracksLoaded) {
+            onAudioTracksLoaded(state.audioTracks);
+          }
+          if (state.currentAudioTrackId && onAudioTrackChange) {
+            const current = state.audioTracks?.find((t) => t.id === state.currentAudioTrackId);
+            if (current) onAudioTrackChange(current);
+          }
+        });
+
         if (success) {
           dashAdapterRef.current = adapter;
+          (window as any).__dashAdapter = adapter;
           setPlaybackTech('MPEG-DASH + MediaSource (MSE)');
+
+          // Check immediately for any audio tracks
+          const tracks = adapter.getAudioTracks();
+          if (tracks.length > 0 && onAudioTracksLoaded) {
+            onAudioTracksLoaded(tracks);
+          }
         } else {
           // Fallback to original MP4 HTTP Range
           video.src = uploadSource.getInitialPlayableUrl();
@@ -94,17 +128,65 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setPlaybackTech('Direct Video Stream');
     }
 
+    // Inspect native HTML5 audio tracks if present
+    const handleLoadedMetadata = () => {
+      if (video && (video as any).audioTracks && (video as any).audioTracks.length > 0) {
+        const nativeTracks: AudioTrack[] = [];
+        for (let i = 0; i < (video as any).audioTracks.length; i++) {
+          const nat = (video as any).audioTracks[i];
+          nativeTracks.push({
+            id: nat.id || String(i),
+            label: nat.label || (nat.language ? nat.language.toUpperCase() : `Track ${i + 1}`),
+            language: nat.language || 'und',
+            default: nat.enabled,
+          });
+        }
+        if (onAudioTracksLoaded) {
+          onAudioTracksLoaded(nativeTracks);
+        }
+      }
+    };
+    video.addEventListener('loadedmetadata', handleLoadedMetadata);
+
+    // Global debug handle for automated tests
+    (window as any).__videoPlayer = {
+      getDashAdapter: () => dashAdapterRef.current,
+      getAudioTracks: () => (dashAdapterRef.current ? dashAdapterRef.current.getAudioTracks() : sourceAudioTracks),
+      getCurrentAudioTrack: () => (dashAdapterRef.current ? dashAdapterRef.current.getCurrentAudioTrack() : null),
+      selectAudioTrack: (id: string) => {
+        if (dashAdapterRef.current) return dashAdapterRef.current.selectAudioTrack(id);
+        return false;
+      },
+    };
+
     if (autoPlay) {
       video.play().catch(() => {});
     }
 
     return () => {
+      video.removeEventListener('loadedmetadata', handleLoadedMetadata);
       if (dashAdapterRef.current) {
         dashAdapterRef.current.cleanup();
         dashAdapterRef.current = null;
       }
+      delete (window as any).__dashAdapter;
+      delete (window as any).__videoPlayer;
     };
-  }, [source, autoPlay, onVideoRef]);
+  }, [sourceId, sourceType, autoPlay]);
+
+  // Synchronize audio track selection with selectedAudioTrackId prop
+  useEffect(() => {
+    if (!selectedAudioTrackId) return;
+
+    if (dashAdapterRef.current) {
+      dashAdapterRef.current.selectAudioTrack(selectedAudioTrackId);
+    } else if (videoRef.current && (videoRef.current as any).audioTracks) {
+      const tracks = (videoRef.current as any).audioTracks;
+      for (let i = 0; i < tracks.length; i++) {
+        tracks[i].enabled = tracks[i].id === selectedAudioTrackId || tracks[i].language === selectedAudioTrackId;
+      }
+    }
+  }, [selectedAudioTrackId]);
 
   const [activeCueText, setActiveCueText] = useState<string | null>(null);
 

@@ -35,4 +35,22 @@ describe('MovieSource Architecture', () => {
     
     source.cleanup();
   });
+
+  it('preserves and exposes audio tracks correctly', () => {
+    const audioTracks = [
+      { id: 'en', label: 'English', language: 'en', default: true },
+      { id: 'hi', label: 'Hindi', language: 'hi' },
+    ];
+    const source = MovieSourceFactory.createSource({
+      id: 'm_multi',
+      title: 'Multi Audio Movie',
+      sourceType: 'upload',
+      sourceUrl: 'http://localhost:5000/storage/multi.mp4',
+      audioTracks,
+    });
+
+    expect(source.getAudioTracks()).toHaveLength(2);
+    expect(source.getAudioTracks()[0].label).toBe('English');
+    expect(source.getAudioTracks()[1].label).toBe('Hindi');
+  });
 });

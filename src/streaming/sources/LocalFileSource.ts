@@ -1,5 +1,5 @@
 import { BaseMovieSource } from './MovieSource';
-import { MovieRendition, SubtitleTrack } from '../../types';
+import { MovieRendition, SubtitleTrack, AudioTrack } from '../../types';
 
 export class LocalFileSource extends BaseMovieSource {
   private file: File;
@@ -9,10 +9,11 @@ export class LocalFileSource extends BaseMovieSource {
     id: string,
     file: File,
     renditions: MovieRendition[] = [],
-    subtitles: SubtitleTrack[] = []
+    subtitles: SubtitleTrack[] = [],
+    audioTracks: AudioTrack[] = []
   ) {
     const title = file.name.replace(/\.[^/.]+$/, '');
-    super(id, title, 'local', subtitles);
+    super(id, title, 'local', subtitles, audioTracks);
     this.file = file;
 
     // Create immediate local object URL for instant 0s playback
