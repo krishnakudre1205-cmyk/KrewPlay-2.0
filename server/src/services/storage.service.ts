@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, DeleteObjectsCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { VttValidator } from '../utils/vtt.validator.js';
 
 const STORAGE_DRIVER = process.env.STORAGE_DRIVER || 'local';
@@ -138,5 +138,82 @@ export class StorageService {
 
   static getLocalFilePath(filename: string): string {
     return path.join(LOCAL_STORAGE_DIR, filename);
+  }
+
+  static async deleteMovieFiles(movieId: string): Promise<void> {
+    if (!movieId || typeof movieId !== 'string' || movieId.includes('..') || movieId.includes('/') || movieId.includes('\\') || !/^[a-zA-Z0-9_-]+$/.test(movieId)) {
+      throw new Error('Invalid movie ID for storage deletion');
+    }
+    const safeId = path.basename(movieId);
+
+    if (STORAGE_DRIVER === 's3' && s3Client && process.env.S3_BUCKET_NAME) {
+      try {
+        const bucket = process.env.S3_BUCKET_NAME;
+        // List and delete directory files prefix (renditions, manifest, subtitles)
+        const listCmd = new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: `${safeId}/`,
+        });
+        const listed = await s3Client.send(listCmd);
+        if (listed.Contents && listed.Contents.length > 0) {
+          const deleteCmd = new DeleteObjectsCommand({
+            Bucket: bucket,
+            Delete: {
+              Objects: listed.Contents.map((obj) => ({ Key: obj.Key })),
+            },
+          });
+          await s3Client.send(deleteCmd);
+        }
+
+        // Also check any root file starting with safeId (e.g. mov_xxx.mp4)
+        const rootListCmd = new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: safeId,
+        });
+        const rootListed = await s3Client.send(rootListCmd);
+        if (rootListed.Contents && rootListed.Contents.length > 0) {
+          const deleteRootCmd = new DeleteObjectsCommand({
+            Bucket: bucket,
+            Delete: {
+              Objects: rootListed.Contents.map((obj) => ({ Key: obj.Key })),
+            },
+          });
+          await s3Client.send(deleteRootCmd);
+        }
+        return;
+      } catch (err: any) {
+        console.error(`[StorageService] S3 deletion error for movie ${safeId}:`, err.message);
+        throw new Error('Failed to delete movie storage files from S3');
+      }
+    }
+
+    // Local Disk Driver Deletion
+    try {
+      const targetDir = path.resolve(path.join(LOCAL_STORAGE_DIR, safeId));
+      if (!targetDir.startsWith(LOCAL_STORAGE_DIR)) {
+        throw new Error('Path traversal detected during storage deletion');
+      }
+
+      // Delete rendition and subtitle directory if exists
+      if (fs.existsSync(targetDir)) {
+        await fs.promises.rm(targetDir, { recursive: true, force: true });
+      }
+
+      // Delete any matching source file in root storage directory (e.g. mov_xxx.mp4)
+      if (fs.existsSync(LOCAL_STORAGE_DIR)) {
+        const rootFiles = await fs.promises.readdir(LOCAL_STORAGE_DIR);
+        for (const file of rootFiles) {
+          if (file.startsWith(safeId + '.')) {
+            const filePath = path.resolve(path.join(LOCAL_STORAGE_DIR, file));
+            if (filePath.startsWith(LOCAL_STORAGE_DIR) && fs.existsSync(filePath)) {
+              await fs.promises.unlink(filePath);
+            }
+          }
+        }
+      }
+    } catch (err: any) {
+      console.error(`[StorageService] Local storage deletion error for movie ${safeId}:`, err.message);
+      throw new Error('Failed to delete movie storage files from disk');
+    }
   }
 }

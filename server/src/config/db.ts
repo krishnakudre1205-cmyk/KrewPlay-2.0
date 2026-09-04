@@ -39,9 +39,29 @@ export async function initDb() {
       audio_tracks_json TEXT,
       subtitle_tracks_json TEXT,
       file_size INTEGER DEFAULT 0,
+      source_type TEXT DEFAULT 'upload',
+      manifest_url TEXT,
+      user_id TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  // Safe migrations for existing databases
+  try {
+    await db.execute('ALTER TABLE movies ADD COLUMN user_id TEXT;');
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute("ALTER TABLE movies ADD COLUMN source_type TEXT DEFAULT 'upload';");
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute('ALTER TABLE movies ADD COLUMN manifest_url TEXT;');
+  } catch {
+    // Column already exists, ignore
+  }
 
   await db.execute(`
     CREATE TABLE IF NOT EXISTS rooms (

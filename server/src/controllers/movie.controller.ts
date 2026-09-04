@@ -4,6 +4,7 @@ import { MovieRepository } from '../repositories/movie.repository.js';
 import { StorageService, SubtitleTrackData } from '../services/storage.service.js';
 import { VideoWorker } from '../workers/video.worker.js';
 import { cryptoUtils } from '../utils/crypto.utils.js';
+import { AuthenticatedRequest } from '../middleware/auth.middleware.js';
 
 export class MovieController {
   static async listMovies(_req: Request, res: Response) {
@@ -57,6 +58,7 @@ export class MovieController {
             subtitles,
             audioTracks,
             fileSize: m.file_size,
+            userId: m.user_id,
             createdAt: m.created_at,
           };
         })
@@ -121,6 +123,7 @@ export class MovieController {
         renditions,
         subtitles,
         audioTracks,
+        userId: movie.user_id,
       });
     } catch (err: any) {
       res.status(500).json({ message: err.message });
@@ -146,6 +149,9 @@ export class MovieController {
         res.status(400).json({ message: 'No video file provided' });
         return;
       }
+
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user?.id;
 
       const movieId = 'mov_' + cryptoUtils.generateId(8);
       const title = req.body.title || videoFile.originalname;
@@ -175,6 +181,7 @@ export class MovieController {
         videoUrl: savedUrl,
         fileSize: videoFile.size,
         sourceType: 'upload',
+        userId,
       });
 
       if (savedSubtitleTracks.length > 0) {
@@ -202,6 +209,13 @@ export class MovieController {
       const movie = await MovieRepository.findById(id);
       if (!movie) {
         res.status(404).json({ message: 'Movie not found' });
+        return;
+      }
+
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user?.id;
+      if (movie.user_id && movie.user_id !== userId) {
+        res.status(403).json({ message: 'You do not have permission to add subtitles to this movie' });
         return;
       }
 
@@ -237,6 +251,25 @@ export class MovieController {
   static async deleteMovie(req: Request, res: Response) {
     try {
       const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const movie = await MovieRepository.findById(id);
+      if (!movie) {
+        res.status(404).json({ message: 'Movie not found' });
+        return;
+      }
+
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user?.id;
+      if (movie.user_id && movie.user_id !== userId) {
+        res.status(403).json({ message: 'You do not have permission to delete this movie' });
+        return;
+      }
+
+      try {
+        await StorageService.deleteMovieFiles(id);
+      } catch (storageErr: any) {
+        console.warn(`[MovieController] Storage cleanup warning for movie ${id}:`, storageErr.message);
+      }
+
       await MovieRepository.delete(id);
       res.json({ message: 'Movie deleted successfully' });
     } catch (err: any) {

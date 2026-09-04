@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Server, Socket } from 'socket.io';
 import { cryptoUtils } from '../utils/crypto.utils.js';
 
@@ -62,9 +63,17 @@ export interface RoomState {
 }
 
 export const activeRooms = new Map<string, RoomState>();
+const reactionRateLimits = new Map<string, { count: number; resetTime: number }>();
+
+const ROOM_CODE_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 export function generateRoomCode(): string {
-  return Math.random().toString(36).substring(2, 8).toUpperCase();
+  const bytes = crypto.randomBytes(6);
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += ROOM_CODE_CHARS[bytes[i] % ROOM_CODE_CHARS.length];
+  }
+  return code;
 }
 
 export function setupRoomSocket(io: Server) {
@@ -283,16 +292,68 @@ export function setupRoomSocket(io: Server) {
       socket.emit('playback:state', room.playerState);
     });
 
-    // Realtime Chat Message Relay
+    // Realtime Chat Message Relay with Validation
     socket.on('chat:message', (payload: { roomCode: string; message: any }) => {
+      if (!payload || typeof payload !== 'object') return;
       const code = (payload.roomCode || '').toUpperCase().trim();
-      socket.to(code).emit('chat:message', payload.message);
+      if (!activeRooms.has(code)) return;
+
+      const msg = payload.message;
+      if (!msg || typeof msg !== 'object') return;
+      const rawText = typeof msg.text === 'string' ? msg.text : (typeof msg.message === 'string' ? msg.message : '');
+      const text = rawText.trim();
+      if (!text || text.length > 1000) return;
+
+      const name = typeof msg.userName === 'string' ? msg.userName : (typeof msg.participantName === 'string' ? msg.participantName : 'User');
+
+      const sanitizedMessage = {
+        id: typeof msg.id === 'string' && msg.id.length <= 64 ? msg.id : `msg_${Date.now()}`,
+        userId: typeof msg.userId === 'string' && msg.userId.length <= 64 ? msg.userId : 'anon',
+        userName: name.slice(0, 50),
+        participantName: name.slice(0, 50),
+        text,
+        message: text,
+        time: typeof msg.time === 'string' ? msg.time.slice(0, 10) : undefined,
+        timestamp: typeof msg.timestamp === 'number' ? msg.timestamp : Date.now(),
+      };
+
+      socket.to(code).emit('chat:message', sanitizedMessage);
     });
 
-    // Realtime Emoji Reaction Relay
+    // Realtime Emoji Reaction Relay with Validation & Rate Limiting
     socket.on('room:reaction', (payload: { roomCode: string; reaction: any }) => {
+      if (!payload || typeof payload !== 'object') return;
       const code = (payload.roomCode || '').toUpperCase().trim();
-      socket.to(code).emit('room:reaction', payload.reaction);
+      if (!activeRooms.has(code)) return;
+
+      // Rate limit: max 10 reactions per 2 seconds per socket
+      const now = Date.now();
+      const rl = reactionRateLimits.get(socket.id) || { count: 0, resetTime: now + 2000 };
+      if (now > rl.resetTime) {
+        rl.count = 0;
+        rl.resetTime = now + 2000;
+      }
+      rl.count++;
+      reactionRateLimits.set(socket.id, rl);
+      if (rl.count > 10) return;
+
+      const reaction = payload.reaction;
+      if (!reaction || typeof reaction !== 'object') return;
+      const emoji = typeof reaction.emoji === 'string' ? reaction.emoji.trim() : '';
+      if (!emoji || emoji.length > 16) return;
+
+      const name = typeof reaction.senderName === 'string' ? reaction.senderName : (typeof reaction.userName === 'string' ? reaction.userName : undefined);
+
+      const sanitizedReaction = {
+        id: typeof reaction.id === 'string' && reaction.id.length <= 64 ? reaction.id : `rx_${now}`,
+        emoji,
+        userName: name ? name.slice(0, 50) : undefined,
+        senderName: name ? name.slice(0, 50) : undefined,
+        x: typeof reaction.x === 'number' ? reaction.x : undefined,
+        y: typeof reaction.y === 'number' ? reaction.y : undefined,
+      };
+
+      socket.to(code).emit('room:reaction', sanitizedReaction);
     });
 
     // Phase 5A: WebRTC Voice Signaling
@@ -364,6 +425,7 @@ export function setupRoomSocket(io: Server) {
 
     // Disconnect Handler
     socket.on('disconnect', () => {
+      reactionRateLimits.delete(socket.id);
       for (const [code, room] of activeRooms.entries()) {
         const p = room.participants.find((p) => p.socketId === socket.id);
         if (p) {

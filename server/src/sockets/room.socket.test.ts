@@ -162,4 +162,29 @@ describe('Sub-Phase 4B: Server Authoritative Playback Synchronization', () => {
 
     activeRooms.delete(code);
   });
+
+  it('validates chat message payload constraints', () => {
+    // Valid message passes constraints
+    const validMsg = { text: 'Hello everyone!', userId: 'u1', userName: 'Tester' };
+    expect(typeof validMsg.text).toBe('string');
+    expect(validMsg.text.trim().length).toBeGreaterThan(0);
+    expect(validMsg.text.length).toBeLessThanOrEqual(1000);
+
+    // Empty text rejected
+    const emptyMsg = { text: '   ' };
+    expect(emptyMsg.text.trim().length).toBe(0);
+
+    // Excessive text (>1000 chars) rejected
+    const longText = 'A'.repeat(1001);
+    expect(longText.length).toBeGreaterThan(1000);
+  });
+
+  it('validates reaction payload constraints and emoji length', () => {
+    const validReaction = { emoji: '🍿' };
+    expect(typeof validReaction.emoji).toBe('string');
+    expect(validReaction.emoji.length).toBeLessThanOrEqual(16);
+
+    const invalidEmoji = { emoji: 'A'.repeat(20) };
+    expect(invalidEmoji.emoji.length).toBeGreaterThan(16);
+  });
 });

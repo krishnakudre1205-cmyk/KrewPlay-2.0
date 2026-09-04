@@ -25,6 +25,7 @@ export interface MovieRecord {
   width?: number;
   height?: number;
   codec?: string;
+  user_id?: string;
   created_at?: string;
 }
 
@@ -51,10 +52,11 @@ export class MovieRepository {
     posterUrl?: string;
     fileSize?: number;
     sourceType?: string;
+    userId?: string;
   }): Promise<MovieRecord> {
     await db.execute({
-      sql: `INSERT INTO movies (id, title, description, video_url, poster_url, file_size, source_type, processing_status, processing_progress) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'uploaded', 0)`,
+      sql: `INSERT INTO movies (id, title, description, video_url, poster_url, file_size, source_type, processing_status, processing_progress, user_id) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'uploaded', 0, ?)`,
       args: [
         movie.id,
         movie.title,
@@ -63,6 +65,7 @@ export class MovieRepository {
         movie.posterUrl || null,
         movie.fileSize || 0,
         movie.sourceType || 'upload',
+        movie.userId || null,
       ],
     });
     return (await this.findById(movie.id))!;
