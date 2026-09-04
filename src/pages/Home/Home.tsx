@@ -123,7 +123,7 @@ export default function Home() {
         >
           Watch Movies
           <span className="block mt-2 bg-gradient-to-r from-maroon-500 via-maroon-400 to-lavender-300 bg-clip-text text-transparent">
-            Together In Perfect Sync
+            Together With Synchronized Playback
           </span>
         </motion.h1>
 

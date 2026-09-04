@@ -234,6 +234,18 @@ export function setupRoomSocket(io: Server) {
       socket.emit('playback:state', room.playerState);
     });
 
+    // Realtime Chat Message Relay
+    socket.on('chat:message', (payload: { roomCode: string; message: any }) => {
+      const code = (payload.roomCode || '').toUpperCase().trim();
+      socket.to(code).emit('chat:message', payload.message);
+    });
+
+    // Realtime Emoji Reaction Relay
+    socket.on('room:reaction', (payload: { roomCode: string; reaction: any }) => {
+      const code = (payload.roomCode || '').toUpperCase().trim();
+      socket.to(code).emit('room:reaction', payload.reaction);
+    });
+
     // Room Leave Handler
     socket.on('room:leave', (payload: { roomCode: string }) => {
       const code = (payload.roomCode || '').toUpperCase().trim();
