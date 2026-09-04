@@ -16,6 +16,8 @@ import {
   RotateCw,
   Subtitles,
   Check,
+  Maximize,
+  Minimize,
 } from 'lucide-react';
 import { TopBar } from '../../components/room/TopBar';
 import { ThemeParticles } from '../../components/room/ThemeParticles';
@@ -81,6 +83,42 @@ export default function Room() {
   const [theme] = useState('default');
   const [isLocked, setIsLocked] = useState(false);
   const [theatreMode, setTheatreMode] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Fullscreen change listener
+  useEffect(() => {
+    const handleFsChange = () => {
+      setIsFullscreen(!!document.fullscreenElement);
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      const target = document.documentElement;
+      if (target && target.requestFullscreen) {
+        target.requestFullscreen().catch(() => {});
+      }
+    } else {
+      if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+  }, []);
+
+  // Register theatre mode exit for Android back button
+  useEffect(() => {
+    if (theatreMode) {
+      (window as any).__krewplayExitTheatre = () => {
+        setTheatreMode(false);
+        return true;
+      };
+      return () => {
+        delete (window as any).__krewplayExitTheatre;
+      };
+    }
+  }, [theatreMode]);
 
   // Playback & UI State
   const [isPlaying, setIsPlaying] = useState(false);
@@ -714,6 +752,15 @@ export default function Room() {
                     title={theatreMode ? 'Normal View' : 'Theatre Mode'}
                   >
                     <Tv className="w-4 h-4" />
+                  </button>
+
+                  {/* Fullscreen Toggle */}
+                  <button
+                    onClick={toggleFullscreen}
+                    className="p-2 rounded-xl bg-burgundy-900/50 hover:bg-burgundy-800 text-lavender-300 hover:text-white transition-colors cursor-pointer"
+                    title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  >
+                    {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
                   </button>
 
                   {/* Quality Selector */}

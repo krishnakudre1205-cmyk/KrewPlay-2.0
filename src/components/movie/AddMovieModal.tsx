@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Upload, Link as LinkIcon, HardDrive, Film, Play, CheckCircle2, AlertCircle } from 'lucide-react';
 import { RemoteUrlSource } from '../../streaming/sources/RemoteUrlSource';
 import { MovieSourceConfig } from '../../types';
@@ -19,6 +19,19 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   onUploadFile,
 }) => {
   const [activeTab, setActiveTab] = useState<'upload' | 'url' | 'local'>('upload');
+
+  // Register Android back button handler to close modal first
+  useEffect(() => {
+    if (isOpen) {
+      (window as any).__krewplayCloseModal = () => {
+        onClose();
+        return true;
+      };
+      return () => {
+        delete (window as any).__krewplayCloseModal;
+      };
+    }
+  }, [isOpen, onClose]);
 
   // Upload Tab State
   const [uploadFile, setUploadFile] = useState<File | null>(null);

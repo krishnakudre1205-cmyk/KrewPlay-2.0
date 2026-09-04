@@ -7,10 +7,17 @@ import Join from './pages/Join/Join';
 import Login from './pages/Login/Login';
 import Account from './pages/Account/Account';
 import Room from './pages/Room/Room';
+import { useAndroidBack } from './hooks/useAndroidBack';
+
+function AndroidBackListener() {
+  useAndroidBack();
+  return null;
+}
 
 export default function App() {
   return (
     <Router>
+      <AndroidBackListener />
       <Toaster
         position="top-right"
         toastOptions={{

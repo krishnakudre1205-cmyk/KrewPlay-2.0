@@ -12,7 +12,6 @@ import { generateRoomCode } from '../sockets/room.socket.js';
 describe('Phase 7A: Security Hardening & Authorization Test Suite', () => {
   let userAToken: string;
   let userBToken: string;
-  let userAId: string;
   let userBId: string;
 
   beforeAll(async () => {
@@ -25,7 +24,6 @@ describe('Phase 7A: Security Hardening & Authorization Test Suite', () => {
       'password123'
     );
     userAToken = userA.token;
-    userAId = userA.user.id;
 
     // Create User B
     const userB = await AuthService.register(
