@@ -131,3 +131,16 @@ body {
 .ambient-blur-2 {
   animation: ambientGlow 25s infinite alternate-reverse;
 }
+
+/* Phase 5D: Cinematic WebVTT Subtitle Styling */
+video::cue {
+  background-color: rgba(13, 1, 7, 0.88);
+  color: #faf7ff;
+  font-family: "Outfit", sans-serif;
+  font-size: 1.15rem;
+  font-weight: 600;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9);
+  border-radius: 8px;
+  padding: 4px 12px;
+}
+

@@ -88,6 +88,13 @@ export class MovieRepository {
     }
   }
 
+  static async updateSubtitles(id: string, subtitlesJson: string): Promise<void> {
+    await db.execute({
+      sql: 'UPDATE movies SET subtitle_tracks_json = ? WHERE id = ?',
+      args: [subtitlesJson, id],
+    });
+  }
+
   static async delete(id: string): Promise<void> {
     await db.execute({
       sql: 'DELETE FROM movies WHERE id = ?',

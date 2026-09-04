@@ -1,4 +1,4 @@
-import { MovieSourceType, MovieRendition } from '../../types';
+import { MovieSourceType, MovieRendition, SubtitleTrack } from '../../types';
 
 export interface IMovieSource {
   getId(): string;
@@ -7,6 +7,7 @@ export interface IMovieSource {
   getInitialPlayableUrl(): string;
   getRepresentations(): MovieRendition[];
   hasMultipleRepresentations(): boolean;
+  getSubtitles(): SubtitleTrack[];
   cleanup(): void;
 }
 
@@ -15,11 +16,18 @@ export abstract class BaseMovieSource implements IMovieSource {
   protected title: string;
   protected sourceType: MovieSourceType;
   protected renditions: MovieRendition[] = [];
+  protected subtitles: SubtitleTrack[] = [];
 
-  constructor(id: string, title: string, sourceType: MovieSourceType) {
+  constructor(
+    id: string,
+    title: string,
+    sourceType: MovieSourceType,
+    subtitles: SubtitleTrack[] = []
+  ) {
     this.id = id;
     this.title = title;
     this.sourceType = sourceType;
+    this.subtitles = subtitles;
   }
 
   public getId(): string {
@@ -42,6 +50,10 @@ export abstract class BaseMovieSource implements IMovieSource {
 
   public hasMultipleRepresentations(): boolean {
     return this.renditions.length > 1;
+  }
+
+  public getSubtitles(): SubtitleTrack[] {
+    return this.subtitles;
   }
 
   public cleanup(): void {

@@ -36,6 +36,7 @@ export default function Host() {
 
   // Upload State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [subtitleFiles, setSubtitleFiles] = useState<File[]>([]);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadDescription, setUploadDescription] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -47,6 +48,7 @@ export default function Host() {
 
   // Local File State
   const [localFile, setLocalFile] = useState<File | null>(null);
+  const [localSubtitleFile, setLocalSubtitleFile] = useState<File | null>(null);
 
   useEffect(() => {
     const session = localStorage.getItem('user');
@@ -133,6 +135,9 @@ export default function Host() {
     formData.append('video', selectedFile);
     formData.append('title', uploadTitle);
     formData.append('description', uploadDescription);
+    subtitleFiles.forEach((file) => {
+      formData.append('subtitles', file);
+    });
 
     setUploading(true);
     setUploadProgress(0);
@@ -150,6 +155,7 @@ export default function Host() {
 
       toast.success('Movie uploaded successfully! Transcoding queued.', { icon: '🚀' });
       setSelectedFile(null);
+      setSubtitleFiles([]);
       setUploadTitle('');
       setUploadDescription('');
       setStreamMode('library');
@@ -169,6 +175,7 @@ export default function Host() {
       sourceType: 'upload',
       manifestUrl: movie.manifestUrl || `/storage/${movie.id}/manifest.mpd`,
       videoUrl: movie.originalUrl,
+      subtitles: movie.subtitles || [],
     };
 
     localStorage.setItem(`room_movie_${roomCode}`, JSON.stringify(movieMeta));
@@ -197,11 +204,21 @@ export default function Host() {
       toast.error('Please select a local video file');
       return;
     }
+    const subtitles = localSubtitleFile ? [{
+      id: 'local_sub',
+      label: localSubtitleFile.name.replace(/\.[^/.]+$/, '') || 'Local Subtitles',
+      language: 'local',
+      src: URL.createObjectURL(localSubtitleFile),
+      kind: 'subtitles' as const,
+      default: true,
+    }] : [];
+
     const movieMeta = {
       movieId: `local_${Date.now()}`,
       movieName: localFile.name,
       sourceType: 'local',
       videoUrl: URL.createObjectURL(localFile),
+      subtitles,
     };
     localStorage.setItem(`room_movie_${roomCode}`, JSON.stringify(movieMeta));
     navigate(`/room/${roomCode}`);
@@ -510,6 +527,39 @@ export default function Host() {
                     />
                   </div>
 
+                  {/* Optional Subtitles (.vtt) */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-lavender-300 uppercase tracking-wider">
+                      Subtitles (Optional WebVTT)
+                    </label>
+                    <label className="border border-dashed border-burgundy-900/60 hover:border-maroon-600/60 rounded-xl p-3 flex items-center justify-between cursor-pointer transition-colors bg-burgundy-950/30">
+                      <input
+                        type="file"
+                        accept=".vtt"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          if (e.target.files) {
+                            setSubtitleFiles(Array.from(e.target.files));
+                          }
+                        }}
+                      />
+                      <div className="flex items-center gap-2.5 overflow-hidden">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-maroon-900/50 border border-maroon-700/40 text-lavender-200 shrink-0">
+                          CC
+                        </span>
+                        <span className="text-xs text-lavender-200 truncate">
+                          {subtitleFiles.length > 0
+                            ? `${subtitleFiles.length} file(s): ${subtitleFiles.map((f) => f.name).join(', ')}`
+                            : 'Attach .vtt subtitle files (e.g. en.vtt, hi.vtt)'}
+                        </span>
+                      </div>
+                      <span className="text-xs text-lavender-400/60 hover:text-lavender-200 shrink-0 ml-2">
+                        {subtitleFiles.length > 0 ? 'Change' : 'Browse'}
+                      </span>
+                    </label>
+                  </div>
+
                   {uploading && (
                     <div className="space-y-1.5">
                       <div className="flex justify-between text-xs text-lavender-300">
@@ -600,6 +650,38 @@ export default function Host() {
                       Plays directly from your local disk without cloud upload
                     </p>
                   </label>
+
+                  {/* Optional Local Subtitles (.vtt) */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-lavender-300 uppercase tracking-wider">
+                      Subtitles (Optional WebVTT)
+                    </label>
+                    <label className="border border-dashed border-burgundy-900/60 hover:border-maroon-600/60 rounded-xl p-3 flex items-center justify-between cursor-pointer transition-colors bg-burgundy-950/30">
+                      <input
+                        type="file"
+                        accept=".vtt"
+                        className="hidden"
+                        onChange={(e) => {
+                          if (e.target.files && e.target.files[0]) {
+                            setLocalSubtitleFile(e.target.files[0]);
+                          }
+                        }}
+                      />
+                      <div className="flex items-center gap-2.5 overflow-hidden">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-maroon-900/50 border border-maroon-700/40 text-lavender-200 shrink-0">
+                          CC
+                        </span>
+                        <span className="text-xs text-lavender-200 truncate">
+                          {localSubtitleFile
+                            ? localSubtitleFile.name
+                            : 'Attach optional local .vtt file'}
+                        </span>
+                      </div>
+                      <span className="text-xs text-lavender-400/60 hover:text-lavender-200 shrink-0 ml-2">
+                        {localSubtitleFile ? 'Change' : 'Browse'}
+                      </span>
+                    </label>
+                  </div>
 
                   <div className="p-3.5 rounded-xl bg-amber-950/30 border border-amber-500/20 text-amber-300 text-xs leading-relaxed">
                     <strong>Local File Note:</strong> This video plays locally on your machine.

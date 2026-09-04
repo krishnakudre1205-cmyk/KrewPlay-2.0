@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import path from 'path';
 import { MovieRepository } from '../repositories/movie.repository.js';
-import { StorageService } from '../services/storage.service.js';
+import { StorageService, SubtitleTrackData } from '../services/storage.service.js';
 import { VideoWorker } from '../workers/video.worker.js';
 import { cryptoUtils } from '../utils/crypto.utils.js';
 
@@ -9,31 +9,48 @@ export class MovieController {
   static async listMovies(_req: Request, res: Response) {
     try {
       const movies = await MovieRepository.findAll();
-      const formatted = movies.map((m) => {
-        let renditions = [];
-        if (m.renditions_json) {
-          try {
-            renditions = JSON.parse(m.renditions_json);
-          } catch {
-            renditions = [];
+      const formatted = await Promise.all(
+        movies.map(async (m) => {
+          let renditions = [];
+          if (m.renditions_json) {
+            try {
+              renditions = JSON.parse(m.renditions_json);
+            } catch {
+              renditions = [];
+            }
           }
-        }
 
-        return {
-          id: m.id,
-          title: m.title,
-          description: m.description,
-          videoUrl: m.video_url,
-          manifestUrl: m.manifest_url,
-          sourceType: m.source_type || 'upload',
-          posterUrl: m.poster_url,
-          processingStatus: m.processing_status || 'ready_original_only',
-          processingProgress: m.processing_progress || 100,
-          renditions,
-          fileSize: m.file_size,
-          createdAt: m.created_at,
-        };
-      });
+          let subtitles: SubtitleTrackData[] = [];
+          if (m.subtitle_tracks_json) {
+            try {
+              subtitles = JSON.parse(m.subtitle_tracks_json);
+            } catch {
+              subtitles = [];
+            }
+          }
+          if (subtitles.length === 0) {
+            try {
+              subtitles = await StorageService.listSubtitles(m.id);
+            } catch {}
+          }
+
+          return {
+            id: m.id,
+            title: m.title,
+            description: m.description,
+            videoUrl: m.video_url,
+            manifestUrl: m.manifest_url,
+            sourceType: m.source_type || 'upload',
+            posterUrl: m.poster_url,
+            processingStatus: m.processing_status || 'ready_original_only',
+            processingProgress: m.processing_progress || 100,
+            renditions,
+            subtitles,
+            fileSize: m.file_size,
+            createdAt: m.created_at,
+          };
+        })
+      );
       res.json(formatted);
     } catch (err: any) {
       res.status(500).json({ message: err.message });
@@ -58,6 +75,20 @@ export class MovieController {
         }
       }
 
+      let subtitles: SubtitleTrackData[] = [];
+      if (movie.subtitle_tracks_json) {
+        try {
+          subtitles = JSON.parse(movie.subtitle_tracks_json);
+        } catch {
+          subtitles = [];
+        }
+      }
+      if (subtitles.length === 0) {
+        try {
+          subtitles = await StorageService.listSubtitles(movie.id);
+        } catch {}
+      }
+
       res.json({
         id: movie.id,
         title: movie.title,
@@ -69,6 +100,7 @@ export class MovieController {
         processingStatus: movie.processing_status || 'ready_original_only',
         processingProgress: movie.processing_progress || 100,
         renditions,
+        subtitles,
       });
     } catch (err: any) {
       res.status(500).json({ message: err.message });
@@ -77,29 +109,57 @@ export class MovieController {
 
   static async uploadMovie(req: Request, res: Response) {
     try {
-      if (!req.file) {
+      let videoFile: Express.Multer.File | undefined = req.file;
+      let subtitleFiles: Express.Multer.File[] = [];
+
+      if (req.files) {
+        const filesMap = req.files as { [fieldname: string]: Express.Multer.File[] };
+        if (filesMap['video'] && filesMap['video'][0]) {
+          videoFile = filesMap['video'][0];
+        }
+        if (filesMap['subtitles']) {
+          subtitleFiles = filesMap['subtitles'];
+        }
+      }
+
+      if (!videoFile) {
         res.status(400).json({ message: 'No video file provided' });
         return;
       }
 
       const movieId = 'mov_' + cryptoUtils.generateId(8);
-      const title = req.body.title || req.file.originalname;
+      const title = req.body.title || videoFile.originalname;
       const description = req.body.description || '';
 
-      const ext = path.extname(req.file.originalname);
+      const ext = path.extname(videoFile.originalname);
       const filename = `${movieId}${ext}`;
 
-      const savedUrl = await StorageService.saveFile(req.file.buffer, filename);
+      const savedUrl = await StorageService.saveFile(videoFile.buffer, filename);
       const localFilePath = StorageService.getLocalFilePath(filename);
+
+      // Handle optional uploaded subtitles
+      const savedSubtitleTracks: SubtitleTrackData[] = [];
+      for (const subFile of subtitleFiles) {
+        try {
+          const { track } = await StorageService.saveSubtitle(movieId, subFile.originalname, subFile.buffer);
+          savedSubtitleTracks.push(track);
+        } catch (subErr) {
+          console.warn(`[MovieController] Skipping invalid subtitle ${subFile.originalname}:`, subErr);
+        }
+      }
 
       const movie = await MovieRepository.create({
         id: movieId,
         title,
         description,
         videoUrl: savedUrl,
-        fileSize: req.file.size,
+        fileSize: videoFile.size,
         sourceType: 'upload',
       });
+
+      if (savedSubtitleTracks.length > 0) {
+        await MovieRepository.updateSubtitles(movieId, JSON.stringify(savedSubtitleTracks));
+      }
 
       // Trigger asynchronous background rendition worker
       VideoWorker.processVideoJob(movieId, localFilePath).catch((err) =>
@@ -109,9 +169,48 @@ export class MovieController {
       res.status(201).json({
         ...movie,
         processingStatus: 'uploaded',
+        subtitles: savedSubtitleTracks,
       });
     } catch (err: any) {
       res.status(500).json({ message: err.message });
+    }
+  }
+
+  static async uploadSubtitle(req: Request, res: Response) {
+    try {
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const movie = await MovieRepository.findById(id);
+      if (!movie) {
+        res.status(404).json({ message: 'Movie not found' });
+        return;
+      }
+
+      if (!req.file) {
+        res.status(400).json({ message: 'No subtitle file provided' });
+        return;
+      }
+
+      const { track } = await StorageService.saveSubtitle(id, req.file.originalname, req.file.buffer);
+
+      // Update movie record
+      let currentSubs: SubtitleTrackData[] = [];
+      if (movie.subtitle_tracks_json) {
+        try {
+          currentSubs = JSON.parse(movie.subtitle_tracks_json);
+        } catch {}
+      }
+      currentSubs = currentSubs.filter((t) => t.language !== track.language);
+      currentSubs.push(track);
+
+      await MovieRepository.updateSubtitles(id, JSON.stringify(currentSubs));
+
+      res.status(201).json({
+        message: 'Subtitle uploaded successfully',
+        subtitle: track,
+        subtitles: currentSubs,
+      });
+    } catch (err: any) {
+      res.status(400).json({ message: err.message });
     }
   }
 

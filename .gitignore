@@ -37,3 +37,4 @@ dist-ssr/
 storage/
 uploads/
 local.db
+scratch/

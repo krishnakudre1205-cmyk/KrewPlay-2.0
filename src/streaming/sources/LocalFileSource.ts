@@ -1,13 +1,18 @@
 import { BaseMovieSource } from './MovieSource';
-import { MovieRendition } from '../../types';
+import { MovieRendition, SubtitleTrack } from '../../types';
 
 export class LocalFileSource extends BaseMovieSource {
   private file: File;
   private objectUrl: string | null = null;
 
-  constructor(id: string, file: File, renditions: MovieRendition[] = []) {
+  constructor(
+    id: string,
+    file: File,
+    renditions: MovieRendition[] = [],
+    subtitles: SubtitleTrack[] = []
+  ) {
     const title = file.name.replace(/\.[^/.]+$/, '');
-    super(id, title, 'local');
+    super(id, title, 'local', subtitles);
     this.file = file;
 
     // Create immediate local object URL for instant 0s playback
@@ -40,6 +45,16 @@ export class LocalFileSource extends BaseMovieSource {
     if (this.objectUrl && typeof window !== 'undefined' && window.URL && typeof window.URL.revokeObjectURL === 'function') {
       URL.revokeObjectURL(this.objectUrl);
       this.objectUrl = null;
+    }
+    // Clean up any blob URLs created for local subtitle tracks
+    if (this.subtitles) {
+      this.subtitles.forEach((sub) => {
+        if (sub.src && sub.src.startsWith('blob:') && typeof window !== 'undefined' && window.URL) {
+          try {
+            URL.revokeObjectURL(sub.src);
+          } catch {}
+        }
+      });
     }
   }
 }

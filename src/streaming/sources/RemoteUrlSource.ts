@@ -1,11 +1,17 @@
 import { BaseMovieSource } from './MovieSource';
-import { MovieRendition } from '../../types';
+import { MovieRendition, SubtitleTrack } from '../../types';
 
 export class RemoteUrlSource extends BaseMovieSource {
   private remoteUrl: string;
 
-  constructor(id: string, title: string, remoteUrl: string, renditions: MovieRendition[] = []) {
-    super(id, title, 'url');
+  constructor(
+    id: string,
+    title: string,
+    remoteUrl: string,
+    renditions: MovieRendition[] = [],
+    subtitles: SubtitleTrack[] = []
+  ) {
+    super(id, title, 'url', subtitles);
     this.remoteUrl = remoteUrl;
     this.renditions = renditions.length > 0 ? renditions : [
       {

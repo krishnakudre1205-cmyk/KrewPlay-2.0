@@ -14,7 +14,7 @@ Visual identity remains **100% faithful to KrewPlay 1.x** with the authentic bur
 | **Phase 5A: WebRTC Voice** | **VERIFIED** | Real browser P2P mesh audio between two independent Chrome instances. Inbound RTP packets and bytes verified in real time (`scripts/verify_real_audio.ts`). |
 | **Phase 5B: Hardened Chat** | **VERIFIED** | Realtime bidirectional message delivery, message ordering, timestamps, and quick status pills. Verified in live socket E2E suite (`scripts/verify_e2e_sync.ts`). |
 | **Phase 5C: Hardened Reactions** | **VERIFIED** | Realtime emoji reaction broadcast (`👍`, `😂`, `🍿`, `🔥`, etc.) with floating bounce animation overlay and auto-cleanup. Verified in live socket E2E suite (`scripts/verify_e2e_sync.ts`). |
-| **Phase 5D: Subtitles** | **NOT IMPLEMENTED** | WebVTT track loading and synchronized subtitle rendering pending Phase 5D. |
+| **Phase 5D: Subtitles** | **VERIFIED** | Real WebVTT (.vtt) track loading, HTML5 TextTrack integration, subtitle on/off, multi-language switching (English/Hindi), seek playhead synchronization, and client-local presentation isolation verified across two independent Chrome browser instances with captured screenshots. |
 | **Phase 5E: Audio Tracks** | **NOT IMPLEMENTED** | Multi-audio representation switching pending Phase 5E. |
 
 ---
@@ -128,10 +128,110 @@ The current WebRTC architecture intentionally utilizes **zero-cost public Google
 
 ## 6. Regression Verification Results
 
-- **Frontend unit tests (`npm test` in root)**: `44 passed (44)` across 13 suites.
+- **Frontend unit tests (`npm test` in root)**: `59 passed (59)` across 15 suites (including SubtitleManager, AbrController, VideoPlayer, VoiceEngine, and App tests).
 - **Frontend production build (`npm run build` in root)**: 2,122 modules transformed, `0 errors`.
-- **Backend unit tests (`npm test` in `server`)**: `6 passed (6)` across 2 suites.
+- **Backend unit tests (`npm test` in `server`)**: `13 passed (13)` across 3 suites (including VttValidator, storage, and models).
 - **Backend production build (`npm run build` in `server`)**: `tsc` compiled, `0 errors`.
 - **Live synchronization E2E (`scripts/verify_e2e_sync.ts`)**: `21 passed (21)` across all play, pause, seek, rate, drift tiers, chat, and reaction tests.
 - **Live voice signaling E2E (`scripts/verify_e2e_voice.ts`)**: `9 passed (9)` across all socket routing tests.
 - **Real Two-Browser Audio E2E (`scripts/verify_real_audio.ts`)**: All 6 tests passed with real inbound RTP media packets/bytes measured.
+- **Real Two-Browser Subtitles E2E (`scripts/verify_subtitles_rendering.ts`)**: All 7 tests passed with actual WebVTT rendering, language switching, seek synchronization, and presentation isolation verified.
+
+---
+
+## 7. Phase 5D: Real WebVTT Subtitle Support
+
+### Classification: **VERIFIED**
+
+### Overview & Standard
+Phase 5D implements **real WebVTT (`.vtt`) subtitle support** across all KrewPlay 2.0 movie sources. The system rejects fake/mock subtitles and strictly employs the standard HTML5 `TextTrack` / `<track>` architecture coupled with a cinematic overlay for reliable high-contrast text rendering.
+
+### Architecture Overview
+
+```text
+       Uploaded Movie (.mp4 / DASH) + .vtt Subtitles
+                             │
+            ┌────────────────┴────────────────┐
+            ▼                                 ▼
+   Backend Storage & API              MovieSource Architecture
+  - VttValidator (Magic header,      - IMovieSource.getSubtitles()
+    file size, path traversal)       - UploadedMovieSource
+  - StorageService (storage/.../     - RemoteUrlSource
+    subtitles/<id>.vtt)              - LocalFileSource
+  - GET /api/movies/:id              - MovieSourceConfig.subtitles
+            │                                 │
+            └────────────────┬────────────────┘
+                             ▼
+                 KrewPlay VideoPlayer Component
+       ┌──────────────────────────────────────────────┐
+       │ <video crossOrigin="anonymous">              │
+       │   <track kind="subtitles" src="..." ... />   │
+       │ </video>                                     │
+       │                                              │
+       │ HTML5 TextTrack API:                         │
+       │   track.mode = 'showing' | 'disabled'        │
+       │                                              │
+       │ Rendering Pipeline:                          │
+       │   1. Native video::cue CSS styling           │
+       │   2. Dynamic active subtitle cue overlay     │
+       │      (#active-subtitle-cue)                  │
+       └──────────────────────┬───────────────────────┘
+                              │
+             ┌────────────────┴────────────────┐
+             ▼                                 ▼
+   Authoritative Sync Engine             Local Presentation State
+  - PlaybackSyncEngine               - selectedSubtitleId (local state)
+  - Coordinates play/pause/seek/rate - STRICTLY ISOLATED per client
+  - Subtitles track video playhead   - NOT broadcast in playback commands
+```
+
+### Data Model & Backend Storage
+- **`SubtitleTrack` Interface**:
+  ```typescript
+  export interface SubtitleTrack {
+    id: string;          // e.g. 'en', 'hi'
+    label: string;       // e.g. 'English', 'Hindi'
+    language: string;    // e.g. 'en', 'hi'
+    src: string;         // e.g. '/storage/uploads/<id>/subtitles/en.vtt' or blob URL
+    kind: 'subtitles' | 'captions';
+    default?: boolean;
+  }
+  ```
+- **File System Storage**: Subtitles are stored securely under `storage/uploads/<movieId>/subtitles/<id>.vtt`. Path traversal is prevented using `path.basename` and sanitization checks.
+- **Security Validation (`VttValidator`)**:
+  - Requires `.vtt` extension.
+  - Enforces maximum file size limit (5MB).
+  - Validates `WEBVTT` magic header (with optional BOM or header comments).
+  - Validates cue structure and rejects binary or malformed files.
+
+### HTML5 Player & Visual Integration
+- Subtitles are rendered over the video element within the existing cinematic 1.x player interface.
+- Subtitle toggle button (`CC`) opens an authentic KrewPlay burgundy/maroon popover menu (`#18030e`, border `#3d091e`) matching the room controls.
+- Languages are dynamically listed from genuinely available tracks; if no subtitles exist, the menu cleanly shows `Off` or hides gracefully.
+- Dual rendering architecture guarantees visibility:
+  1. Standard HTML5 `TextTrack.mode = 'showing'`.
+  2. `#active-subtitle-cue` synchronized DOM container styled with translucent black background (`rgba(0,0,0,0.75)`), white bold Outfit typography, and subtle border radius.
+
+### DASH/MSE and Authoritative Sync Independence
+1. **DASH / MSE / ABR Isolation**: Subtitle track selection interacts only with HTML5 `TextTrack` objects and does not touch `MediaSource`, `SourceBuffer`, or `AbrController`. Quality switching, bandwidth estimation, and representation selection remain completely untouched.
+2. **Playback Synchronization**: Subtitles follow the local HTML5 video playhead (`currentTime`), which is kept in sync by `PlaybackSyncEngine`. When the host pauses, plays, or seeks, subtitles update instantaneously to match the video timeline.
+3. **Local Presentation Preference**: Subtitle selection is strictly local to each user. Host subtitle changes do NOT trigger room playback commands, allowing Host and Watcher to watch simultaneously with distinct subtitle languages (e.g., Host in English, Watcher in Hindi, or Watcher with subtitles off).
+
+### Two-Browser Automated Runtime Verification (`scripts/verify_subtitles_rendering.ts`)
+Verification was conducted using two independent Chrome browser instances running side-by-side against a live KrewPlay 2.0 room:
+
+| Gate | Verification Check | Status | Runtime Observations |
+| :--- | :--- | :--- | :--- |
+| **Gate 1** | Video load & `<track>` initialization | **PASS** | Video element loaded 2 `<track>` tags (`en` and `hi`). TextTrack list populated with length 2. |
+| **Gate 2** | Subtitle selector UI | **PASS** | CC button clicked; authentic burgundy popover displayed `Off`, `English`, and `Hindi`. |
+| **Gate 3** | Subtitle ON (English) & rendering | **PASS** | English clicked; cue rendered over video: *"KrewPlay 2.0 Subtitle Test - English Track Active"*. |
+| **Gate 4** | Language switching (English $\rightarrow$ Hindi) | **PASS** | Hindi clicked; cue switched immediately to UTF-8 Devanagari text: *"क्रूप्ले 2.0 उपशीर्षक परीक्षण - हिंदी ट्रैक सक्रिय"*. |
+| **Gate 5** | Subtitle OFF | **PASS** | Off clicked; track modes set to `disabled`, cue container cleared (`textContent === ''`). |
+| **Gate 6** | Seek & Playhead timing sync | **PASS** | Video sought to `t=4.5s`; cue 2 displayed (*"Second cue - playback synchronised"*). Sought to `t=7.5s`; cue 3 displayed (*"Third cue - final verification"*). |
+| **Gate 7** | Two-Browser Watch Room presentation isolation | **PASS** | Host selected English; Watcher selected Hindi. Host rendered English cue while Watcher rendered Hindi cue without crosstalk or host-override. |
+
+Captured artifacts in IDE artifact storage:
+- `screenshots/chrome_subtitles_english.png`
+- `screenshots/chrome_subtitles_hindi.png`
+- `screenshots/chrome_subtitles_seek.png`
+- `screenshots/chrome_subtitles_watcher.png`

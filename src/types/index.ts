@@ -26,6 +26,15 @@ export type ProcessingStatus =
   | 'ready_original_only'
   | 'processing_failed';
 
+export interface SubtitleTrack {
+  id: string;
+  label: string;
+  language: string;
+  src: string;
+  kind?: 'subtitles' | 'captions';
+  default?: boolean;
+}
+
 export interface MovieSourceConfig {
   id: string;
   title: string;
@@ -36,6 +45,7 @@ export interface MovieSourceConfig {
   localFile?: File;
   posterUrl?: string;
   renditions?: MovieRendition[];
+  subtitles?: SubtitleTrack[];
 }
 
 export interface Movie {
@@ -53,6 +63,7 @@ export interface Movie {
   processingStatus?: ProcessingStatus;
   processingProgress?: number;
   renditions?: MovieRendition[];
+  subtitles?: SubtitleTrack[];
   audioTracks?: { index: number; language?: string; title?: string; codec?: string }[];
   subtitleTracks?: { index: number; language?: string; title?: string; codec?: string; url?: string }[];
   fileSize?: number;
@@ -111,6 +122,7 @@ export interface RoomMovieMeta {
   sourceType?: 'upload' | 'url' | 'local';
   manifestUrl?: string;
   videoUrl?: string;
+  subtitles?: SubtitleTrack[];
 }
 
 export interface AuthoritativePlayerState {

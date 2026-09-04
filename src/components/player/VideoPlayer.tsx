@@ -5,9 +5,11 @@ import { LocalFileSource } from '../../streaming/sources/LocalFileSource';
 import { DashPlaybackAdapter } from '../../streaming/dash/DashPlaybackAdapter';
 import { LocalMsePlayer } from '../../streaming/local/LocalMsePlayer';
 import { AbrController } from '../../streaming/AbrController';
+import { SubtitleTrack } from '../../types';
 
 export interface VideoPlayerProps {
   source: IMovieSource;
+  selectedSubtitleId?: string | null;
   autoPlay?: boolean;
   onTimeUpdate?: (currentTime: number) => void;
   onEnded?: () => void;
@@ -15,10 +17,12 @@ export interface VideoPlayerProps {
   onPause?: () => void;
   onSeek?: (currentTime: number) => void;
   onVideoRef?: (el: HTMLVideoElement | null) => void;
+  onSubtitlesLoaded?: (tracks: SubtitleTrack[]) => void;
 }
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   source,
+  selectedSubtitleId = 'off',
   autoPlay = false,
   onTimeUpdate,
   onEnded,
@@ -26,12 +30,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onPause,
   onSeek,
   onVideoRef,
+  onSubtitlesLoaded,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playbackTech, setPlaybackTech] = useState<string>('Native HTTP Range');
   const dashAdapterRef = useRef<DashPlaybackAdapter | null>(null);
   const localMsePlayerRef = useRef<LocalMsePlayer | null>(null);
   const abrControllerRef = useRef<AbrController>(new AbrController());
+
+  const subtitleTracks = source ? source.getSubtitles() : [];
+
+  useEffect(() => {
+    if (onSubtitlesLoaded) {
+      onSubtitlesLoaded(subtitleTracks);
+    }
+  }, [source, onSubtitlesLoaded]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -93,6 +106,105 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [source, autoPlay, onVideoRef]);
 
+  const [activeCueText, setActiveCueText] = useState<string | null>(null);
+
+  // Synchronize active TextTrack mode with selectedSubtitleId
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const updateActiveCue = () => {
+      if (!selectedSubtitleId || selectedSubtitleId === 'off') {
+        setActiveCueText(null);
+        return;
+      }
+      const textTracks = video.textTracks;
+      if (!textTracks) {
+        setActiveCueText(null);
+        return;
+      }
+      for (let i = 0; i < textTracks.length; i++) {
+        const track = textTracks[i];
+        if (track.mode === 'showing') {
+          // Check cues against current playback timestamp first for immediate responsiveness
+          if (track.cues && track.cues.length > 0) {
+            const curTime = video.currentTime;
+            for (let j = 0; j < track.cues.length; j++) {
+              const cue = track.cues[j];
+              if (curTime >= cue.startTime && curTime <= cue.endTime) {
+                setActiveCueText((cue as any).text || null);
+                return;
+              }
+            }
+          }
+          const active = track.activeCues;
+          if (active && active.length > 0) {
+            setActiveCueText((active[0] as any).text || null);
+            return;
+          }
+        }
+      }
+      setActiveCueText(null);
+    };
+
+    const applySubtitleMode = () => {
+      const textTracks = video.textTracks;
+      if (!textTracks || textTracks.length === 0) return;
+
+      for (let i = 0; i < textTracks.length; i++) {
+        const track = textTracks[i];
+        const matchingSub =
+          subtitleTracks.find(
+            (s) =>
+              s.id === (track as any).id ||
+              s.language === track.language ||
+              s.label === track.label
+          ) || subtitleTracks[i];
+
+        const isMatch =
+          Boolean(selectedSubtitleId) &&
+          selectedSubtitleId !== 'off' &&
+          ((matchingSub && matchingSub.id === selectedSubtitleId) ||
+            track.language === selectedSubtitleId ||
+            track.label === selectedSubtitleId ||
+            (track as any).id === selectedSubtitleId);
+
+        if (isMatch) {
+          track.mode = 'showing';
+        } else {
+          track.mode = 'disabled';
+        }
+      }
+      updateActiveCue();
+    };
+
+    applySubtitleMode();
+
+    const handleCueChange = () => updateActiveCue();
+    const handleTimeChange = () => updateActiveCue();
+
+    video.addEventListener('timeupdate', handleTimeChange);
+    video.addEventListener('seeked', handleTimeChange);
+    video.addEventListener('loadedmetadata', applySubtitleMode);
+
+    if (video.textTracks) {
+      for (let i = 0; i < video.textTracks.length; i++) {
+        video.textTracks[i].addEventListener('cuechange', handleCueChange);
+      }
+    }
+
+    return () => {
+      video.removeEventListener('timeupdate', handleTimeChange);
+      video.removeEventListener('seeked', handleTimeChange);
+      video.removeEventListener('loadedmetadata', applySubtitleMode);
+      if (video.textTracks) {
+        for (let i = 0; i < video.textTracks.length; i++) {
+          video.textTracks[i].removeEventListener('cuechange', handleCueChange);
+        }
+      }
+    };
+  }, [selectedSubtitleId, subtitleTracks]);
+
   const handleTimeUpdate = () => {
     if (!videoRef.current) return;
     const currentTime = videoRef.current.currentTime;
@@ -126,7 +238,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onSeeked={handleSeeked}
         controls
         playsInline
-      />
+        crossOrigin="anonymous"
+      >
+        {subtitleTracks.map((sub) => (
+          <track
+            key={sub.id}
+            id={sub.id}
+            kind={sub.kind || 'subtitles'}
+            src={sub.src}
+            srcLang={sub.language}
+            label={sub.label}
+            default={sub.default}
+          />
+        ))}
+      </video>
+
+      {/* Active WebVTT Subtitle Render Overlay */}
+      {activeCueText && (
+        <div
+          id="active-subtitle-cue"
+          className="absolute bottom-16 left-1/2 -translate-x-1/2 px-5 py-2 rounded-2xl bg-burgundy-950/90 border border-maroon-700/60 text-lavender-50 font-semibold text-sm md:text-base text-center max-w-[85%] shadow-2xl backdrop-blur-md pointer-events-none z-20 transition-all"
+        >
+          {activeCueText}
+        </div>
+      )}
+
       {/* Streaming Technology Badge */}
       <div className="absolute top-3 left-3 bg-black/60 backdrop-blur-md px-3 py-1 rounded-xl border border-white/10 text-[10px] font-bold text-slate-300 pointer-events-none z-10">
         Engine: <span className="text-indigo-400">{playbackTech}</span>

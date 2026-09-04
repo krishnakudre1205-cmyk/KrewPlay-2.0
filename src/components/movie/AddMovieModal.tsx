@@ -22,6 +22,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
 
   // Upload Tab State
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [subtitleFiles, setSubtitleFiles] = useState<File[]>([]);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadDesc, setUploadDesc] = useState('');
   const [isUploading, setIsUploading] = useState(false);
@@ -53,6 +54,9 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
         formData.append('video', uploadFile);
         formData.append('title', uploadTitle);
         formData.append('description', uploadDesc);
+        subtitleFiles.forEach((file) => {
+          formData.append('subtitles', file);
+        });
 
         const res = await apiClient.post('/movies/upload', formData, {
           headers: { 'Content-Type': 'multipart/form-data' },
@@ -68,6 +72,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
           sourceUrl: createdMovie.videoUrl,
           manifestUrl: createdMovie.manifestUrl,
           processingStatus: createdMovie.processingStatus || 'uploaded',
+          subtitles: createdMovie.subtitles || [],
         });
       }
       onClose();
@@ -232,6 +237,21 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                 }}
                 className="w-full px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 text-sm file:mr-4 file:py-1 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:text-white file:font-semibold file:text-xs hover:file:bg-indigo-500"
                 required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Optional Subtitles (.vtt)</label>
+              <input
+                type="file"
+                accept=".vtt"
+                multiple
+                onChange={(e) => {
+                  if (e.target.files) {
+                    setSubtitleFiles(Array.from(e.target.files));
+                  }
+                }}
+                className="w-full px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 text-sm file:mr-4 file:py-1 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-white file:font-semibold file:text-xs hover:file:bg-slate-700"
               />
             </div>
 

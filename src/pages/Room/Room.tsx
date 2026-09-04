@@ -14,11 +14,14 @@ import {
   Tv,
   RotateCcw,
   RotateCw,
+  Subtitles,
+  Check,
 } from 'lucide-react';
 import { TopBar } from '../../components/room/TopBar';
 import { ThemeParticles } from '../../components/room/ThemeParticles';
 import { Avatar } from '../../components/room/Avatar';
 import { socket } from '../../services/socket';
+import { apiClient } from '../../services/api';
 import { toast } from 'react-hot-toast';
 import { ChatMessage, EmojiReaction, SyncTelemetryData, AbrQuality, RoomMovieMeta, AuthoritativePlayerState, VoiceState } from '../../types';
 import { VideoPlayer } from '../../components/player/VideoPlayer';
@@ -91,6 +94,19 @@ export default function Room() {
   const [voiceState, setVoiceState] = useState<VoiceState>('off');
   const [isVoiceMuted, setIsVoiceMuted] = useState(false);
 
+  // Phase 5D: Subtitle Presentation State (Local Presentation Preference)
+  const [selectedSubtitleId, setSelectedSubtitleId] = useState<string>('off');
+  const [showSubtitleMenu, setShowSubtitleMenu] = useState(false);
+
+  useEffect(() => {
+    (window as any).__selectedSubtitleId = selectedSubtitleId;
+    (window as any).__setSelectedSubtitleId = setSelectedSubtitleId;
+    return () => {
+      delete (window as any).__selectedSubtitleId;
+      delete (window as any).__setSelectedSubtitleId;
+    };
+  }, [selectedSubtitleId]);
+
   useEffect(() => {
     const engine = new WebRtcVoiceEngine(socket, (state, isMuted) => {
       setVoiceState(state);
@@ -133,6 +149,7 @@ export default function Room() {
         sourceUrl: movieMeta.videoUrl || '',
         manifestUrl: movieMeta.manifestUrl,
         processingStatus: movieMeta.manifestUrl ? 'ready_adaptive' : 'ready_original_only',
+        subtitles: movieMeta.subtitles || [],
       });
     }
     if (movieMeta?.sourceType === 'url') {
@@ -141,6 +158,7 @@ export default function Room() {
         title: movieMeta.movieName || 'Remote Stream',
         sourceType: 'url',
         sourceUrl: movieMeta.videoUrl || '',
+        subtitles: movieMeta.subtitles || [],
       });
     }
     if (movieMeta?.sourceType === 'local' && movieMeta.videoUrl) {
@@ -149,6 +167,7 @@ export default function Room() {
         title: movieMeta.movieName || 'Local File',
         sourceType: 'local',
         sourceUrl: movieMeta.videoUrl,
+        subtitles: movieMeta.subtitles || [],
       });
     }
     // Default fallback sample stream
@@ -157,8 +176,22 @@ export default function Room() {
       title: 'Big Buck Bunny (Sample)',
       sourceType: 'url',
       sourceUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+      subtitles: movieMeta?.subtitles || [],
     });
   }, [movieMeta]);
+
+  // Fetch updated subtitles from backend if uploaded movie
+  useEffect(() => {
+    if (movieMeta?.movieId && movieMeta.sourceType === 'upload' && (!movieMeta.subtitles || movieMeta.subtitles.length === 0)) {
+      apiClient.get(`/movies/${movieMeta.movieId}`)
+        .then((res) => {
+          if (res.data?.subtitles?.length) {
+            setMovieMeta((prev) => prev ? { ...prev, subtitles: res.data.subtitles } : prev);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [movieMeta?.movieId, movieMeta?.sourceType]);
 
   // Initialize Socket and Sync Engine
   useEffect(() => {
@@ -213,6 +246,7 @@ export default function Room() {
     });
 
     syncEngineRef.current = syncEngine;
+    (window as any).__syncEngine = syncEngine;
 
     // Resume timestamp if any
     const resumeTs = localStorage.getItem('resume-timestamp');
@@ -387,6 +421,7 @@ export default function Room() {
           >
             <VideoPlayer
               source={movieSource}
+              selectedSubtitleId={selectedSubtitleId}
               onVideoRef={(el) => {
                 videoRef.current = el;
                 if (el) {
@@ -469,6 +504,77 @@ export default function Room() {
                 </div>
 
                 <div className="flex items-center gap-3">
+                  {/* Phase 5D: Subtitle Track Selector (Local Presentation Preference) */}
+                  <div className="relative">
+                    <button
+                      id="subtitle-toggle-btn"
+                      onClick={() => setShowSubtitleMenu((prev) => !prev)}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                        selectedSubtitleId !== 'off'
+                          ? 'bg-maroon-700/70 border-maroon-500/80 text-white shadow-sm shadow-maroon-900/50'
+                          : 'bg-burgundy-900/60 border-burgundy-800 text-lavender-300 hover:text-white hover:bg-burgundy-800'
+                      }`}
+                      title="Subtitles (CC)"
+                    >
+                      <Subtitles className="w-3.5 h-3.5" />
+                      <span>
+                        {selectedSubtitleId === 'off'
+                          ? 'CC'
+                          : movieSource.getSubtitles().find((s) => s.id === selectedSubtitleId)?.label || 'CC'}
+                      </span>
+                    </button>
+
+                    {showSubtitleMenu && (
+                      <div id="subtitle-menu-dropdown" className="absolute bottom-full right-0 mb-2 w-48 bg-burgundy-950/95 border border-burgundy-800 rounded-2xl p-1.5 shadow-2xl backdrop-blur-md z-30 flex flex-col gap-1">
+                        <div className="px-3 py-1.5 text-[10px] font-bold text-lavender-400/60 uppercase tracking-wider border-b border-burgundy-900/40">
+                          Subtitles (Local)
+                        </div>
+                        <button
+                          id="subtitle-opt-off"
+                          onClick={() => {
+                            setSelectedSubtitleId('off');
+                            setShowSubtitleMenu(false);
+                          }}
+                          className={`flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            selectedSubtitleId === 'off'
+                              ? 'bg-maroon-700/50 text-white font-bold'
+                              : 'text-lavender-300 hover:bg-burgundy-900/60 hover:text-white'
+                          }`}
+                        >
+                          <span>Off</span>
+                          {selectedSubtitleId === 'off' && <Check className="w-3.5 h-3.5 text-lavender-300" />}
+                        </button>
+
+                        {movieSource.getSubtitles().length > 0 ? (
+                          movieSource.getSubtitles().map((sub) => (
+                            <button
+                              key={sub.id}
+                              id={`subtitle-opt-${sub.language}`}
+                              data-sub-id={sub.id}
+                              data-sub-lang={sub.language}
+                              onClick={() => {
+                                setSelectedSubtitleId(sub.id);
+                                setShowSubtitleMenu(false);
+                              }}
+                              className={`flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                                selectedSubtitleId === sub.id
+                                  ? 'bg-maroon-700/50 text-white font-bold'
+                                  : 'text-lavender-300 hover:bg-burgundy-900/60 hover:text-white'
+                              }`}
+                            >
+                              <span>{sub.label}</span>
+                              {selectedSubtitleId === sub.id && <Check className="w-3.5 h-3.5 text-lavender-300" />}
+                            </button>
+                          ))
+                        ) : (
+                          <div className="px-3 py-1.5 text-[11px] text-lavender-400/50 italic">
+                            No Subtitles Available
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Theatre Mode Toggle */}
                   <button
                     onClick={() => setTheatreMode(!theatreMode)}

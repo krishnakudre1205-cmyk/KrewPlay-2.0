@@ -11,12 +11,22 @@ export interface RoomParticipant {
   avatar?: any;
 }
 
+export interface SubtitleTrack {
+  id: string;
+  label: string;
+  language: string;
+  src: string;
+  kind?: 'subtitles' | 'captions';
+  default?: boolean;
+}
+
 export interface RoomMovieMeta {
   movieId?: string;
   movieName?: string;
   sourceType?: 'upload' | 'url' | 'local';
   manifestUrl?: string;
   videoUrl?: string;
+  subtitles?: SubtitleTrack[];
 }
 
 export interface AuthoritativePlayerState {
@@ -186,6 +196,7 @@ export function setupRoomSocket(io: Server) {
         code,
         isHost,
         roomState: room,
+        movieMeta: room.movieMeta,
       });
 
       socket.to(code).emit('room:member_joined', {

@@ -6,6 +6,8 @@ import { MovieSourceConfig } from '../../types';
 
 export class MovieSourceFactory {
   public static createSource(config: MovieSourceConfig): IMovieSource {
+    const subtitles = config.subtitles || [];
+
     switch (config.sourceType) {
       case 'upload':
         return new UploadedMovieSource(
@@ -14,7 +16,8 @@ export class MovieSourceFactory {
           config.sourceUrl || '',
           config.manifestUrl || null,
           config.processingStatus || 'ready_original_only',
-          config.renditions || []
+          config.renditions || [],
+          subtitles
         );
 
       case 'url':
@@ -22,14 +25,20 @@ export class MovieSourceFactory {
           config.id,
           config.title,
           config.sourceUrl || '',
-          config.renditions || []
+          config.renditions || [],
+          subtitles
         );
 
       case 'local':
         if (!config.localFile) {
           throw new Error('Local file is required for LocalFileSource');
         }
-        return new LocalFileSource(config.id, config.localFile, config.renditions || []);
+        return new LocalFileSource(
+          config.id,
+          config.localFile,
+          config.renditions || [],
+          subtitles
+        );
 
       default:
         throw new Error(`Unsupported movie source type: ${config.sourceType}`);
