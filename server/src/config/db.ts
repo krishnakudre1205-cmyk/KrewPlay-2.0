@@ -13,6 +13,14 @@ export const db: Client = createClient({
 
 export async function initDb() {
   console.log('[DB] Initializing database tables & schema...');
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (!process.env.TURSO_DATABASE_URL || process.env.TURSO_DATABASE_URL.startsWith('file:'))
+  ) {
+    console.warn(
+      '[DB WARNING] Running in production mode with local file SQLite database! Configure TURSO_DATABASE_URL (libsql://...) and TURSO_AUTH_TOKEN for cloud persistence.'
+    );
+  }
 
   await db.execute(`
     CREATE TABLE IF NOT EXISTS users (

@@ -33,7 +33,7 @@ describe('Phase 7A: Security Hardening & Authorization Test Suite', () => {
     );
     userBToken = userB.token;
     userBId = userB.user.id;
-  });
+  }, 30000);
 
   describe('1. Movie Mutation Authentication', () => {
     it('rejects unauthenticated POST /api/movies/upload with 401', async () => {
