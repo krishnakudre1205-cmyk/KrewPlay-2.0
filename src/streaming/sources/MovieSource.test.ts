@@ -53,4 +53,20 @@ describe('MovieSource Architecture', () => {
     expect(source.getAudioTracks()[0].label).toBe('English');
     expect(source.getAudioTracks()[1].label).toBe('Hindi');
   });
+
+  it('creates YouTubeSource correctly via Factory', () => {
+    const source = MovieSourceFactory.createSource({
+      id: 'yt_1',
+      title: 'YouTube Test',
+      sourceType: 'youtube',
+      videoId: 'M7lc1UVf-VE',
+      originalUrl: 'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+    });
+
+    expect(source.getSourceType()).toBe('youtube');
+    expect(source.getTitle()).toBe('YouTube Test');
+    expect(source.getInitialPlayableUrl()).toBe('https://www.youtube.com/watch?v=M7lc1UVf-VE');
+    expect(source.getSubtitles()).toHaveLength(0);
+    expect(source.getAudioTracks()).toHaveLength(0);
+  });
 });

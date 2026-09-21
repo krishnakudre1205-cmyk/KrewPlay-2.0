@@ -1,4 +1,4 @@
-export type MovieSourceType = 'upload' | 'url' | 'local' | 'cloud' | 'p2p';
+export type MovieSourceType = 'upload' | 'url' | 'local' | 'cloud' | 'p2p' | 'youtube';
 
 export interface User {
   id: string;
@@ -22,8 +22,18 @@ export interface MovieRendition {
 export type ProcessingStatus =
   | 'uploaded'
   | 'processing'
+  | 'playable'
   | 'ready_adaptive'
   | 'ready_original_only'
+  | 'processing_failed';
+
+export type ProcessingStage =
+  | 'uploaded'
+  | 'analyzing'
+  | 'preparing_first_playable'
+  | 'playable'
+  | 'adaptive_processing'
+  | 'ready_adaptive'
   | 'processing_failed';
 
 export interface SubtitleTrack {
@@ -50,14 +60,24 @@ export interface MovieSourceConfig {
   id: string;
   title: string;
   sourceType: MovieSourceType;
+  provider?: 'youtube' | 'local' | 'upload' | 'url';
+  videoId?: string;
+  originalUrl?: string;
   sourceUrl?: string;
   manifestUrl?: string;
   processingStatus?: ProcessingStatus;
+  processingStage?: ProcessingStage;
+  firstPlayableEta?: string;
+  fullDashEta?: string;
+  encodingSpeed?: string;
   localFile?: File;
   posterUrl?: string;
   renditions?: MovieRendition[];
   subtitles?: SubtitleTrack[];
   audioTracks?: AudioTrack[];
+  isOriginalPlayable?: boolean;
+  isInstantPlayReady?: boolean;
+  playableUrl?: string;
 }
 
 export interface Movie {
@@ -74,11 +94,18 @@ export interface Movie {
   isProcessing?: boolean;
   processingStatus?: ProcessingStatus;
   processingProgress?: number;
+  processingStage?: ProcessingStage;
+  firstPlayableEta?: string;
+  fullDashEta?: string;
+  encodingSpeed?: string;
   renditions?: MovieRendition[];
   subtitles?: SubtitleTrack[];
   audioTracks?: AudioTrack[];
   subtitleTracks?: { index: number; language?: string; title?: string; codec?: string; url?: string }[];
   fileSize?: number;
+  isOriginalPlayable?: boolean;
+  isInstantPlayReady?: boolean;
+  playableUrl?: string;
   createdAt?: string;
 }
 
@@ -110,6 +137,7 @@ export interface RoomData {
     lastUpdated: number;
   };
   theme?: string;
+  screening?: ScreeningSession | null;
 }
 
 export interface ChatMessage {
@@ -131,11 +159,24 @@ export interface EmojiReaction {
 export interface RoomMovieMeta {
   movieId?: string;
   movieName?: string;
-  sourceType?: 'upload' | 'url' | 'local';
+  sourceType?: 'upload' | 'url' | 'local' | 'youtube';
+  provider?: 'youtube' | 'local' | 'upload' | 'url';
+  videoId?: string;
+  originalUrl?: string;
   manifestUrl?: string;
   videoUrl?: string;
+  processingStatus?: ProcessingStatus;
+  processingStage?: ProcessingStage;
+  firstPlayableEta?: string;
+  fullDashEta?: string;
+  encodingSpeed?: string;
   subtitles?: SubtitleTrack[];
   audioTracks?: AudioTrack[];
+  isOriginalPlayable?: boolean;
+  isInstantPlayReady?: boolean;
+  playableUrl?: string;
+  renditions?: MovieRendition[];
+  movieVersion?: number;
 }
 
 export interface AuthoritativePlayerState {
@@ -145,6 +186,8 @@ export interface AuthoritativePlayerState {
   playbackRate: number;
   serverTime: number;
   hostUserId?: string;
+  movieId?: string;
+  movieVersion?: number;
 }
 
 export interface SyncTelemetryData {
@@ -174,3 +217,37 @@ export type VoiceState =
   | 'connected'
   | 'disconnected'
   | 'failed';
+
+export const ALLOWED_PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export type PlaybackRate = typeof ALLOWED_PLAYBACK_RATES[number];
+
+export interface ScreeningItem {
+  id: string;
+  movieId: string;
+  movieName?: string;
+  title?: string;
+  duration?: number;
+  posterUrl?: string;
+  sourceType: MovieSourceType;
+  provider?: string;
+  videoId?: string;
+  originalUrl?: string;
+  manifestUrl?: string;
+  videoUrl?: string;
+  isMainMovie?: boolean;
+  order?: number;
+  subtitles?: SubtitleTrack[];
+  audioTracks?: AudioTrack[];
+}
+
+export interface ScreeningSession {
+  id: string;
+  name?: string;
+  items: ScreeningItem[];
+  currentIndex: number;
+  isActive: boolean;
+  isComplete: boolean;
+  stateVersion: number;
+  mainMovieIndex: number;
+}
+

@@ -32,22 +32,23 @@ export default function Login() {
       });
 
       const data = res.data;
+      if (data.token) {
+        localStorage.setItem('token', data.token);
+      }
       localStorage.setItem('user', JSON.stringify({ ...data.user, token: data.token }));
       localStorage.setItem('nickname', data.user.username);
 
       toast.success(isRegister ? 'Account created!' : 'Welcome back!', { icon: '🎉' });
       navigate('/');
     } catch (err: any) {
-      // Graceful local fallback for development
-      const fallbackUser = {
-        id: `usr_${Date.now()}`,
-        username: username.trim(),
-        token: 'dev-token',
-      };
-      localStorage.setItem('user', JSON.stringify(fallbackUser));
-      localStorage.setItem('nickname', fallbackUser.username);
-      toast.success('Signed in successfully!', { icon: '🍿' });
-      navigate('/');
+      const msg =
+        err.response?.data?.message ||
+        err.response?.data?.error ||
+        (isRegister
+          ? 'Registration failed. Username or email may already be registered.'
+          : 'Invalid username or password. Please try again.');
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

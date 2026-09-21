@@ -68,3 +68,4 @@ export abstract class BaseMovieSource implements IMovieSource {
     // Base cleanup hook
   }
 }
+

@@ -2,23 +2,28 @@ import { BaseMovieSource } from './MovieSource';
 import { MovieRendition, SubtitleTrack, AudioTrack } from '../../types';
 
 export class LocalFileSource extends BaseMovieSource {
-  private file: File;
+  private file: File | null = null;
   private objectUrl: string | null = null;
 
   constructor(
     id: string,
-    file: File,
+    file?: File | null,
     renditions: MovieRendition[] = [],
     subtitles: SubtitleTrack[] = [],
-    audioTracks: AudioTrack[] = []
+    audioTracks: AudioTrack[] = [],
+    fallbackTitle?: string,
+    fallbackUrl?: string
   ) {
-    const title = file.name.replace(/\.[^/.]+$/, '');
+    const title = file ? file.name.replace(/\.[^/.]+$/, '') : (fallbackTitle || 'Local File');
     super(id, title, 'local', subtitles, audioTracks);
-    this.file = file;
-
-    // Create immediate local object URL for instant 0s playback
-    if (typeof window !== 'undefined' && window.URL && typeof window.URL.createObjectURL === 'function') {
-      this.objectUrl = URL.createObjectURL(file);
+    if (file) {
+      this.file = file;
+      // Create immediate local object URL for instant 0s playback
+      if (typeof window !== 'undefined' && window.URL && typeof window.URL.createObjectURL === 'function') {
+        this.objectUrl = URL.createObjectURL(file);
+      }
+    } else if (fallbackUrl) {
+      this.objectUrl = fallbackUrl;
     }
 
     this.renditions = renditions.length > 0 ? renditions : [
@@ -34,7 +39,7 @@ export class LocalFileSource extends BaseMovieSource {
     return this.objectUrl || '';
   }
 
-  public getFile(): File {
+  public getFile(): File | null {
     return this.file;
   }
 

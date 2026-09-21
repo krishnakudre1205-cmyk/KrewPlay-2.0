@@ -1,13 +1,13 @@
 import dashjs from 'dashjs';
 import { AbrController } from '../AbrController';
 import { UploadedMovieSource } from '../sources/UploadedMovieSource';
-import { AudioTrack } from '../../types';
+import { AudioTrack, AbrQuality } from '../../types';
 import { AudioTrackManager } from '../audio/AudioTrackManager';
 
 export interface DashAdapterState {
   isInitialized: boolean;
   currentQualityIndex: number;
-  availableQualities: { index: number; bitrate: number; height: number }[];
+  availableQualities: { resolution: string; bitrate: number; height: number; width?: number; index?: number }[];
   isMseActive: boolean;
   error: string | null;
   audioTracks?: AudioTrack[];
@@ -16,11 +16,13 @@ export interface DashAdapterState {
 
 export class DashPlaybackAdapter {
   private player: dashjs.MediaPlayerClass | null = null;
+  private videoElement: HTMLVideoElement | null = null;
   private abrController: AbrController;
   private isMseActive: boolean = false;
   private onStateChange?: (state: DashAdapterState) => void;
   private cachedAudioTracks: AudioTrack[] = [];
   private selectedAudioTrackId: string | null = null;
+  private manualQuality: string | null = null;
 
   constructor(abrController?: AbrController) {
     this.abrController = abrController || new AbrController();
@@ -29,9 +31,11 @@ export class DashPlaybackAdapter {
   public initialize(
     source: UploadedMovieSource,
     videoElement: HTMLVideoElement,
-    onStateChange?: (state: DashAdapterState) => void
+    onStateChange?: (state: DashAdapterState) => void,
+    autoPlay: boolean = false
   ): boolean {
     this.onStateChange = onStateChange;
+    this.videoElement = videoElement;
 
     const manifestUrl = source.getManifestUrl();
     if (!source.isAdaptiveReady() || !manifestUrl) {
@@ -55,12 +59,45 @@ export class DashPlaybackAdapter {
         },
       });
 
+      try {
+        this.player.extend('RequestModifier', () => ({
+          modifyRequest: (req: any) => {
+            req.headers = req.headers || {};
+            req.headers['ngrok-skip-browser-warning'] = '69420';
+            return req;
+          },
+        }), true);
+      } catch {}
+
       // Track segment download metrics for KrewPlay AbrController throughput estimation
       const fragmentEvent = dashjs.MediaPlayer?.events?.FRAGMENT_LOADING_COMPLETED || 'fragmentLoadingCompleted';
       this.player.on(fragmentEvent, (e: any) => {
-        if (e.request && e.request.bytesLoaded && e.request.duration) {
-          const durationMs = e.request.duration * 1000;
-          this.abrController.recordSample(e.request.bytesLoaded, durationMs);
+        if (e.request && e.request.bytesLoaded) {
+          let durationMs = 0;
+          const req = e.request;
+          const start = req.requestStartDate instanceof Date ? req.requestStartDate.getTime() : (typeof req.requestStartDate === 'number' ? req.requestStartDate : 0);
+          const end = req.requestEndDate instanceof Date ? req.requestEndDate.getTime() : (typeof req.requestEndDate === 'number' ? req.requestEndDate : 0);
+          if (start > 0 && end >= start) {
+            durationMs = Math.max(1, end - start);
+          } else if (Array.isArray(req.trace) && req.trace.length > 0) {
+            const traceSum = req.trace.reduce((acc: number, t: any) => acc + (t.d || 0), 0);
+            if (traceSum > 0) durationMs = traceSum;
+          }
+          if (durationMs <= 0 && typeof this.player?.getAverageThroughput === 'function') {
+            const avgKbps = this.player.getAverageThroughput('video');
+            if (avgKbps > 0) {
+              durationMs = Math.max(1, Math.round((req.bytesLoaded * 8) / avgKbps));
+            }
+          }
+          if (durationMs > 0) {
+            this.abrController.recordSample(req.bytesLoaded, durationMs);
+            const bufferLen = typeof this.player?.getBufferLength === 'function'
+              ? this.player.getBufferLength('video')
+              : (this.videoElement && this.videoElement.buffered.length > 0
+                  ? Math.max(0, this.videoElement.buffered.end(this.videoElement.buffered.length - 1) - this.videoElement.currentTime)
+                  : 10);
+            this.updateQualityFromKrewPlayAbr(bufferLen, this.videoElement?.playbackRate || 1.0);
+          }
         }
       });
 
@@ -79,7 +116,7 @@ export class DashPlaybackAdapter {
       });
 
       // Attach dash.js player to HTML5 video element via MediaSource API
-      this.player.initialize(videoElement, manifestUrl, true);
+      this.player.initialize(videoElement, manifestUrl, autoPlay);
       this.isMseActive = true;
 
       this.updateState({
@@ -210,8 +247,8 @@ export class DashPlaybackAdapter {
     const current = this.getCurrentAudioTrack();
     this.updateState({
       isInitialized: true,
-      currentQualityIndex: 0,
-      availableQualities: [],
+      currentQualityIndex: this.abrController.getCurrentQualityIndex(),
+      availableQualities: this.getAvailableQualities(),
       isMseActive: true,
       error: null,
       audioTracks: tracks,
@@ -219,28 +256,118 @@ export class DashPlaybackAdapter {
     });
   }
 
-  public updateQualityFromKrewPlayAbr(bufferDurationSec: number): void {
+  public setManualQuality(quality: string | null): void {
+    if (!quality || quality === 'auto') {
+      this.manualQuality = null;
+      this.abrController.setManualQuality(null);
+      return;
+    }
+    this.manualQuality = quality;
+    this.abrController.setManualQuality(quality);
+    if (this.player && this.isMseActive) {
+      const bitrates = this.player.getBitrateInfoListFor('video');
+      if (bitrates && bitrates.length > 0) {
+        const targetHeight = parseInt(quality.replace('p', '')) || 720;
+        let targetIndex = 0;
+        let minDiff = Infinity;
+        for (let i = 0; i < bitrates.length; i++) {
+          const diff = Math.abs((bitrates[i].height || 0) - targetHeight);
+          if (diff < minDiff) {
+            minDiff = diff;
+            targetIndex = i;
+          }
+        }
+        if (typeof this.player.getQualityFor !== 'function' || this.player.getQualityFor('video') !== targetIndex) {
+          this.player.setQualityFor('video', targetIndex);
+        }
+      }
+    }
+  }
+
+  public getManualQuality(): string | null {
+    return this.manualQuality;
+  }
+
+  public selectQuality(quality: string): void {
+    this.setManualQuality(quality);
+  }
+
+  public getCurrentQuality(): AbrQuality | null {
+    if (this.manualQuality && this.manualQuality !== 'auto') {
+      const quals = this.abrController.getQualities();
+      const q = quals.find(
+        (x) => x.resolution.toLowerCase() === this.manualQuality?.toLowerCase()
+      );
+      if (q) return q;
+    }
+    const idx = this.abrController.getCurrentQualityIndex();
+    return this.abrController.getQualities()[idx] || null;
+  }
+
+  public getAvailableQualities(): { resolution: string; bitrate: number; height: number; width?: number }[] {
+    if (!this.player || !this.isMseActive) return [];
+    try {
+      const bitrates = this.player.getBitrateInfoListFor('video');
+      if (bitrates && bitrates.length > 0) {
+        return bitrates.map((b: any) => {
+          const h = b.height || 720;
+          const resolution = h >= 1000 ? '1080p' : h >= 700 ? '720p' : h >= 450 ? '480p' : '360p';
+          return {
+            resolution,
+            bitrate: b.bitrate || 0,
+            height: h,
+            width: b.width || 0,
+          };
+        });
+      }
+    } catch {}
+    return [];
+  }
+
+  public updateQualityFromKrewPlayAbr(bufferDurationSec: number, playbackRate: number = 1.0): void {
     if (!this.player || !this.isMseActive) return;
+
+    this.abrController.setPlaybackRate(playbackRate);
+
+    // Manual quality overrides ABR selection
+    if (this.manualQuality && this.manualQuality !== 'auto') {
+      return;
+    }
 
     const optimalQuality = this.abrController.selectOptimalQuality(bufferDurationSec);
     const bitrates = this.player.getBitrateInfoListFor('video');
 
     if (bitrates && bitrates.length > 0) {
       // Map KrewPlay AbrController resolution choice to dash.js quality index
+      const optHeight = optimalQuality.height || parseInt(optimalQuality.resolution.replace('p', '')) || 720;
       let targetIndex = 0;
+      let minDiff = Infinity;
       for (let i = 0; i < bitrates.length; i++) {
-        if (bitrates[i].height <= (optimalQuality.height || 720)) {
+        const diff = Math.abs((bitrates[i].height || 0) - optHeight);
+        if (diff < minDiff) {
+          minDiff = diff;
           targetIndex = i;
         }
       }
 
-      // Explicitly set quality via dash.js API (VIDEO ONLY)
-      this.player.setQualityFor('video', targetIndex);
+      // Explicitly set quality via dash.js API (VIDEO ONLY) if different
+      const currentQuality = typeof this.player.getQualityFor === 'function' ? this.player.getQualityFor('video') : -1;
+      if (currentQuality !== targetIndex) {
+        this.player.setQualityFor('video', targetIndex);
+      }
     }
   }
 
   public getIsMseActive(): boolean {
     return this.isMseActive;
+  }
+
+  public getPlayer(): dashjs.MediaPlayerClass | null {
+    return this.player;
+  }
+
+  public getAbrController(): AbrController {
+    return this.abrController;
   }
 
   public cleanup(): void {
@@ -252,9 +379,12 @@ export class DashPlaybackAdapter {
       }
       this.player = null;
     }
+    this.videoElement = null;
     this.isMseActive = false;
     this.cachedAudioTracks = [];
     this.selectedAudioTrackId = null;
+    this.manualQuality = null;
+    this.abrController.reset();
   }
 
   private updateState(state: DashAdapterState): void {

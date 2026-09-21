@@ -2,12 +2,14 @@ import { Socket } from 'socket.io-client';
 import { ClockSync } from './ClockSync';
 import { DriftController, CorrectionDecision } from './DriftController';
 import { AuthoritativePlayerState, SyncTelemetryData } from '../types';
+import { SyncPlaybackTarget, HtmlVideoPlaybackTarget } from './SyncPlaybackTarget';
 
 export interface PlaybackSyncEngineOptions {
   socket: Socket;
   roomCode: string;
   isHost: boolean;
-  videoElement: HTMLVideoElement | null;
+  videoElement?: HTMLVideoElement | null;
+  target?: SyncPlaybackTarget | null;
   onTelemetry?: (telemetry: SyncTelemetryData) => void;
   onStateUpdate?: (state: AuthoritativePlayerState) => void;
 }
@@ -16,12 +18,13 @@ export class PlaybackSyncEngine {
   private socket: Socket;
   private roomCode: string;
   private isHost: boolean;
-  private video: HTMLVideoElement | null = null;
+  private target: SyncPlaybackTarget | null = null;
   private clockSync: ClockSync;
   private driftController: DriftController;
 
   private currentState: AuthoritativePlayerState | null = null;
   private lastStateVersion: number = 0;
+  private currentMovieVersion: number = 1;
   private lastHardSeekTime: number = 0;
   private readonly HARD_SEEK_COOLDOWN_MS = 1000;
 
@@ -36,9 +39,14 @@ export class PlaybackSyncEngine {
     this.socket = options.socket;
     this.roomCode = options.roomCode.toUpperCase();
     this.isHost = options.isHost;
-    this.video = options.videoElement;
     this.onTelemetry = options.onTelemetry;
     this.onStateUpdate = options.onStateUpdate;
+
+    if (options.target) {
+      this.setPlaybackTarget(options.target);
+    } else if (options.videoElement) {
+      this.setVideoElement(options.videoElement);
+    }
 
     this.clockSync = new ClockSync();
     this.driftController = new DriftController();
@@ -48,12 +56,119 @@ export class PlaybackSyncEngine {
     this.startSyncLoop();
   }
 
+  private onMetadataLoaded = (): void => {
+    this.evaluateAndApplyCorrection();
+  };
+
+  private onCanPlay = (): void => {
+    this.evaluateAndApplyCorrection();
+  };
+
+  public setPlaybackTarget(target: SyncPlaybackTarget | null): void {
+    if (this.target && typeof this.target.removeEventListener === 'function') {
+      this.target.removeEventListener('loadedmetadata', this.onMetadataLoaded);
+      this.target.removeEventListener('canplay', this.onCanPlay);
+    }
+    this.target = target;
+    if (this.target) {
+      if (this.currentState?.playbackRate && this.target.setPlaybackRate) {
+        this.target.setPlaybackRate(this.currentState.playbackRate);
+      }
+      if (typeof this.target.addEventListener === 'function') {
+        this.target.addEventListener('loadedmetadata', this.onMetadataLoaded);
+        this.target.addEventListener('canplay', this.onCanPlay);
+      }
+      if (this.target.isReady()) {
+        this.evaluateAndApplyCorrection();
+      }
+    }
+  }
+
+  /**
+   * Backward-compatible helper for native HTMLVideoElement consumers
+   */
   public setVideoElement(video: HTMLVideoElement | null): void {
-    this.video = video;
+    this.setPlaybackTarget(video ? new HtmlVideoPlaybackTarget(video) : null);
+  }
+
+  public getPlaybackTarget(): SyncPlaybackTarget | null {
+    return this.target;
   }
 
   public setIsHost(isHost: boolean): void {
     this.isHost = isHost;
+  }
+
+  public getCurrentStateVersion(): number {
+    return this.lastStateVersion;
+  }
+
+  public getCurrentMovieVersion(): number {
+    return this.currentMovieVersion;
+  }
+
+  public setMovieVersion(version: number): void {
+    this.currentMovieVersion = version;
+    this.lastStateVersion = 0;
+    this.currentState = null;
+    this.lastHardSeekTime = 0;
+  }
+
+  public resetPlaybackState(): void {
+    this.lastStateVersion = 0;
+    this.currentState = null;
+    this.lastHardSeekTime = 0;
+  }
+
+  /**
+   * Host seeks playhead locally and broadcasts authoritative state to room
+   */
+  public seek(targetTime: number): void {
+    if (!this.isHost) return;
+    if (this.target) {
+      this.target.seek(targetTime);
+    }
+    this.sendHostCommand('seek', targetTime);
+  }
+
+  /**
+   * Host plays playback locally and broadcasts authoritative state
+   */
+  public play(position?: number): void {
+    if (!this.isHost) return;
+    if (this.target && this.target.isPaused()) {
+      const p = this.target.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((err) => console.warn('[PlaybackSyncEngine] Play failed:', err));
+      }
+    }
+    this.sendHostCommand('play', position);
+  }
+
+  /**
+   * Host pauses playback locally and broadcasts authoritative state
+   */
+  public pause(position?: number): void {
+    if (!this.isHost) return;
+    if (this.target && !this.target.isPaused()) {
+      this.target.pause();
+    }
+    this.sendHostCommand('pause', position);
+  }
+
+  /**
+   * Host changes playback rate locally and broadcasts authoritative state to room
+   */
+  public setPlaybackRate(rate: number): void {
+    if (!this.isHost) return;
+    if (this.target && typeof this.target.setPlaybackRate === 'function') {
+      this.target.setPlaybackRate(rate);
+    }
+    if (this.currentState) {
+      this.currentState.playbackRate = rate;
+    }
+    const currentPos = this.target?.getCurrentTime() ?? (this.currentState?.position ?? 0);
+    this.sendHostCommand('rate', currentPos, rate);
   }
 
   /**
@@ -62,14 +177,33 @@ export class PlaybackSyncEngine {
   public sendHostCommand(action: 'play' | 'pause' | 'seek' | 'rate', position?: number, rate?: number): void {
     if (!this.isHost) return;
 
-    const currentPos = position !== undefined ? position : (this.video?.currentTime || 0);
-    const currentRate = rate !== undefined ? rate : (this.video?.playbackRate || 1.0);
+    if (action === 'pause' && this.target && !this.target.isPaused()) {
+      this.target.pause();
+    } else if (action === 'play' && this.target && this.target.isPaused()) {
+      const p = this.target.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((err) => console.warn('[PlaybackSyncEngine] Play failed:', err));
+      }
+    } else if (action === 'rate' && rate !== undefined && this.target && typeof this.target.setPlaybackRate === 'function') {
+      this.target.setPlaybackRate(rate);
+    }
+
+    if (this.currentState) {
+      if (action === 'play') this.currentState.isPlaying = true;
+      if (action === 'pause') this.currentState.isPlaying = false;
+      if (action === 'seek' && position !== undefined) this.currentState.position = position;
+      if (action === 'rate' && rate !== undefined) this.currentState.playbackRate = rate;
+    }
+
+    const currentPos = position !== undefined ? position : (this.target?.getCurrentTime() || 0);
+    const currentRate = rate !== undefined ? rate : (this.currentState?.playbackRate || this.target?.getPlaybackRate() || 1.0);
 
     this.socket.emit('playback:command', {
       roomCode: this.roomCode,
       action,
       position: currentPos,
       playbackRate: currentRate,
+      movieVersion: this.currentMovieVersion,
     });
   }
 
@@ -99,6 +233,18 @@ export class PlaybackSyncEngine {
    * Handles incoming authoritative playback state with sequence/version verification
    */
   public handleAuthoritativeState(state: AuthoritativePlayerState): void {
+    // Stale Movie Version Protection
+    if (state.movieVersion !== undefined) {
+      if (state.movieVersion < this.currentMovieVersion) {
+        console.debug(`[PlaybackSyncEngine] Stale state ignored (incoming movie v${state.movieVersion} < current movie v${this.currentMovieVersion})`);
+        return;
+      }
+      if (state.movieVersion > this.currentMovieVersion) {
+        this.currentMovieVersion = state.movieVersion;
+        this.lastStateVersion = 0;
+      }
+    }
+
     // Monotonically increasing state version control - reject stale events
     if (state.stateVersion <= this.lastStateVersion) {
       console.debug(`[PlaybackSyncEngine] Stale state ignored (incoming v${state.stateVersion} <= current v${this.lastStateVersion})`);
@@ -108,19 +254,24 @@ export class PlaybackSyncEngine {
     this.lastStateVersion = state.stateVersion;
     this.currentState = state;
 
+    // Immediately apply authoritative rate to target if available
+    if (this.target?.setPlaybackRate && state.playbackRate) {
+      this.target.setPlaybackRate(state.playbackRate);
+    }
+
     if (this.onStateUpdate) {
       this.onStateUpdate(state);
     }
 
-    // Apply immediate state correction
-    this.evaluateAndApplyCorrection();
+    // Apply immediate authoritative state correction
+    this.evaluateAndApplyCorrection(true);
   }
 
   /**
    * Calculates expected position taking server time & transit latency into account
    */
   public calculateExpectedPosition(): number {
-    if (!this.currentState) return this.video?.currentTime || 0;
+    if (!this.currentState) return this.target?.getCurrentTime() || 0;
 
     const serverNow = this.clockSync.getServerTime();
     let expected = this.currentState.position;
@@ -130,52 +281,88 @@ export class PlaybackSyncEngine {
       expected += elapsedSec * this.currentState.playbackRate;
     }
 
-    if (this.video && this.video.duration && !isNaN(this.video.duration)) {
-      expected = Math.min(expected, this.video.duration);
+    const duration = this.target?.getDuration() || 0;
+    if (duration > 0 && !isNaN(duration)) {
+      expected = Math.min(expected, duration);
     }
 
     return Math.max(0, expected);
   }
 
   /**
-   * Evaluates drift against authoritative expected position and applies tiered correction
+   * Evaluates drift against authoritative expected position and applies tiered correction.
+   * When isAuthoritativeUpdate is true, hard seek cooldown is bypassed.
    */
-  public evaluateAndApplyCorrection(): CorrectionDecision | null {
-    if (!this.video || !this.currentState) return null;
+  public evaluateAndApplyCorrection(isAuthoritativeUpdate: boolean = false): CorrectionDecision | null {
+    if (!this.target || !this.currentState) return null;
 
-    // For the host, local player is the authoritative source; only update telemetry
+    // Guard: Wait for playback target to be ready before applying seek/play commands
+    if (!this.target.isReady()) {
+      if (this.target.setPlaybackRate && this.currentState.playbackRate) {
+        this.target.setPlaybackRate(this.currentState.playbackRate);
+      }
+      const expectedPosition = this.calculateExpectedPosition();
+      this.publishTelemetry('none', 0, expectedPosition, this.target.getCurrentTime());
+      return null;
+    }
+
+    // For the host, local player is the authoritative source; ensure paused state and rate are respected
     if (this.isHost) {
-      this.publishTelemetry('none', 0, this.video.currentTime, this.video.currentTime);
-      return { mode: 'none', playbackRate: this.video.playbackRate, driftMs: 0, shouldSeek: false };
+      if (this.currentState.isPlaying && this.target.isPaused()) {
+        const p = this.target.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {});
+        }
+      } else if (!this.currentState.isPlaying && !this.target.isPaused()) {
+        this.target.pause();
+      }
+      if (this.target.setPlaybackRate && this.currentState.playbackRate) {
+        if (Math.abs(this.target.getPlaybackRate() - this.currentState.playbackRate) > 0.01) {
+          this.target.setPlaybackRate(this.currentState.playbackRate);
+        }
+      }
+      const curPos = this.target.getCurrentTime();
+      this.publishTelemetry('none', 0, curPos, curPos);
+      return { mode: 'none', playbackRate: this.target.getPlaybackRate(), driftMs: 0, shouldSeek: false };
     }
 
     const expectedPosition = this.calculateExpectedPosition();
-    const currentPosition = this.video.currentTime;
+    const currentPosition = this.target.getCurrentTime();
     const decision = this.driftController.evaluateDrift(currentPosition, expectedPosition);
 
     // 1. Play/Pause State Enforcement
-    if (this.currentState.isPlaying && this.video.paused) {
-      this.video.play().catch(() => {
-        // Autoplay policy fallback
-      });
-    } else if (!this.currentState.isPlaying && !this.video.paused) {
-      this.video.pause();
-      this.video.currentTime = expectedPosition;
+    if (this.currentState.isPlaying && this.target.isPaused()) {
+      const p = this.target.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    } else if (!this.currentState.isPlaying && !this.target.isPaused()) {
+      this.target.pause();
+      this.target.seek(expectedPosition);
     }
 
-    // 2. Drift Correction Application
+    // 2. Drift Correction & Playback Rate Application
     const now = Date.now();
+    const baseRate = this.currentState.playbackRate || 1.0;
+
     if (decision.shouldSeek) {
-      // Hard seek for drift > 2s with cooldown
-      if (now - this.lastHardSeekTime > this.HARD_SEEK_COOLDOWN_MS) {
-        this.video.currentTime = expectedPosition;
-        this.video.playbackRate = this.currentState.playbackRate;
+      // Hard seek: bypass cooldown for authoritative server state updates; enforce cooldown for periodic drift smoothing
+      if (isAuthoritativeUpdate || now - this.lastHardSeekTime > this.HARD_SEEK_COOLDOWN_MS) {
+        this.target.seek(expectedPosition);
+        if (this.target.setPlaybackRate) {
+          this.target.setPlaybackRate(baseRate);
+        }
         this.lastHardSeekTime = now;
       }
     } else {
-      // Apply micro (250-500ms) or macro/moderate (500ms-2s) rate adjustment
-      const baseRate = this.currentState.playbackRate || 1.0;
-      this.video.playbackRate = decision.playbackRate * baseRate;
+      // Apply rate: when paused, strictly enforce baseRate; when playing, apply micro/moderate drift adjustment to baseRate
+      if (this.target.setPlaybackRate) {
+        if (!this.currentState.isPlaying) {
+          this.target.setPlaybackRate(baseRate);
+        } else {
+          this.target.setPlaybackRate(decision.playbackRate * baseRate);
+        }
+      }
     }
 
     this.publishTelemetry(decision.mode, decision.driftMs, expectedPosition, currentPosition);
@@ -194,7 +381,7 @@ export class PlaybackSyncEngine {
         clockOffset: this.clockSync.getClockOffset(),
         drift: Math.round(driftMs),
         correctionMode: mode,
-        playbackRate: this.video?.playbackRate || 1.0,
+        playbackRate: this.target?.getPlaybackRate() || 1.0,
         targetTime: Math.round(targetTime * 100) / 100,
         currentTime: Math.round(currentTime * 100) / 100,
         stateVersion: this.lastStateVersion,
@@ -234,6 +421,8 @@ export class PlaybackSyncEngine {
     if (this.pingIntervalId) clearInterval(this.pingIntervalId);
     if (this.syncLoopIntervalId) clearInterval(this.syncLoopIntervalId);
     if (this.periodicResyncIntervalId) clearInterval(this.periodicResyncIntervalId);
+
+    this.setPlaybackTarget(null);
 
     this.socket.off('sync_pong');
     this.socket.off('playback:state');

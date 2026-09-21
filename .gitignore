@@ -9,6 +9,8 @@ lerna-debug.log*
 
 # Dependency directories
 node_modules/
+.tools/
+.cache/
 
 # Production builds
 dist/
@@ -38,3 +40,11 @@ storage/
 uploads/
 local.db
 scratch/
+screenshots/
+*.tmp
+*.cache
+*.dll
+
+.vercel
+.env*
+!.env.example

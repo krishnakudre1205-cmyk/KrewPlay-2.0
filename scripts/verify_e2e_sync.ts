@@ -137,8 +137,9 @@ async function runLiveE2EVerification() {
   };
 
   // 7. Transit Latency & Expected Position Calculation
+  await new Promise((resolve) => setTimeout(resolve, 50));
   const serverNow = Date.now() + offsetMs;
-  const elapsedSec = (serverNow - receivedPlayState.serverTime) / 1000;
+  const elapsedSec = Math.max(0, (serverNow - receivedPlayState.serverTime) / 1000);
   const expectedPosition = receivedPlayState.position + elapsedSec * receivedPlayState.playbackRate;
 
   results['Transit Latency Compensation'] = {

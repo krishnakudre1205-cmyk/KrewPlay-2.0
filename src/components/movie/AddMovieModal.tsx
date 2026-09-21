@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { X, Upload, Link as LinkIcon, HardDrive, Film, Play, CheckCircle2, AlertCircle } from 'lucide-react';
 import { RemoteUrlSource } from '../../streaming/sources/RemoteUrlSource';
+import { parseYouTubeUrl } from '../../streaming/youtube/youtubeUrl';
 import { MovieSourceConfig } from '../../types';
 import { apiClient } from '../../services/api';
 import { toast } from 'react-hot-toast';
+import { DEFAULT_MAX_UPLOAD_SIZE_BYTES } from '../../config/api';
 
 interface AddMovieModalProps {
   isOpen: boolean;
@@ -19,6 +21,25 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   onUploadFile,
 }) => {
   const [activeTab, setActiveTab] = useState<'upload' | 'url' | 'local'>('upload');
+  const [maxUploadBytes, setMaxUploadBytes] = useState<number>(DEFAULT_MAX_UPLOAD_SIZE_BYTES);
+  const [maxUploadLabel, setMaxUploadLabel] = useState<string>('10 GB');
+  const [uploadProgress, setUploadProgress] = useState(0);
+
+  useEffect(() => {
+    if (isOpen) {
+      apiClient
+        .get('/movies/upload-config')
+        .then((res) => {
+          if (res.data?.maxUploadSizeBytes) {
+            setMaxUploadBytes(res.data.maxUploadSizeBytes);
+          }
+          if (res.data?.formattedLimit) {
+            setMaxUploadLabel(res.data.formattedLimit);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [isOpen]);
 
   // Register Android back button handler to close modal first
   useEffect(() => {
@@ -53,12 +74,38 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploading) return; // Prevent duplicate uploads
+
     if (!uploadFile || !uploadTitle) {
       toast.error('Please select a video file and enter a title');
       return;
     }
 
+    if (uploadFile.size > maxUploadBytes) {
+      toast.error(`Movie is too large. Maximum allowed size is ${maxUploadLabel}.`, { icon: '⚠️' });
+      return;
+    }
+
+    // Ensure user is authenticated before attempting protected movie upload
+    const token =
+      localStorage.getItem('token') ||
+      (() => {
+        try {
+          const u = JSON.parse(localStorage.getItem('user') || '{}');
+          return u && typeof u.token === 'string' && u.token !== 'dev-token' ? u.token : null;
+        } catch {
+          return null;
+        }
+      })();
+
+    if (!token) {
+      toast.error('Please sign in to upload movies to your account', { icon: '🔒' });
+      return;
+    }
+
     setIsUploading(true);
+    setUploadProgress(0);
+
     try {
       if (onUploadFile) {
         await onUploadFile(uploadFile, uploadTitle, uploadDesc);
@@ -72,7 +119,12 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
         });
 
         const res = await apiClient.post('/movies/upload', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' },
+          onUploadProgress: (progressEvent) => {
+            if (progressEvent.total) {
+              const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+              setUploadProgress(percent);
+            }
+          },
         });
 
         const createdMovie = res.data;
@@ -90,7 +142,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       }
       onClose();
     } catch (err: any) {
-      toast.error('Upload failed: ' + (err.response?.data?.message || err.message));
+      toast.error('Upload failed: ' + (err.response?.data?.message || err.response?.data?.error || err.message));
     } finally {
       setIsUploading(false);
     }
@@ -101,6 +153,26 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
     const cleanUrl = urlInput.trim();
     if (!cleanUrl) {
       toast.error('Please enter a video URL');
+      return;
+    }
+
+    const ytInfo = parseYouTubeUrl(cleanUrl);
+    if (ytInfo) {
+      const id = 'yt_' + ytInfo.videoId;
+      const title = urlTitle.trim() || `YouTube Video (${ytInfo.videoId})`;
+
+      onSelectSource({
+        id,
+        title,
+        sourceType: 'youtube',
+        provider: 'youtube',
+        videoId: ytInfo.videoId,
+        originalUrl: cleanUrl,
+        sourceUrl: cleanUrl,
+      });
+
+      toast.success('YouTube video added!', { icon: '▶️' });
+      onClose();
       return;
     }
 
@@ -240,10 +312,23 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
               <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Select Video File</label>
               <input
                 type="file"
-                accept="video/mp4,video/webm,video/mkv"
+                accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.avi,.wmv,.flv,.m4v,.ts,.mpeg,.mpg,.3gp,.ogv,.mp3,.aac,.m4a,.wav,.flac,.ogg,.opus,.wma,.alac,.web3mp"
                 onChange={(e) => {
                   if (e.target.files && e.target.files[0]) {
                     const f = e.target.files[0];
+                    if (f.size > maxUploadBytes) {
+                      const fileSizeFormatted =
+                        f.size >= 1024 * 1024 * 1024
+                          ? (f.size / (1024 * 1024 * 1024)).toFixed(2) + ' GB'
+                          : (f.size / (1024 * 1024)).toFixed(1) + ' MB';
+                      toast.error(
+                        `Movie is too large (${fileSizeFormatted}). Maximum allowed size is ${maxUploadLabel}.`,
+                        { icon: '⚠️', duration: 5000 }
+                      );
+                      e.target.value = '';
+                      setUploadFile(null);
+                      return;
+                    }
                     setUploadFile(f);
                     if (!uploadTitle) setUploadTitle(f.name.replace(/\.[^/.]+$/, ''));
                   }
@@ -251,6 +336,9 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                 className="w-full px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 text-sm file:mr-4 file:py-1 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:text-white file:font-semibold file:text-xs hover:file:bg-indigo-500"
                 required
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Supported formats up to {maxUploadLabel} • Transcoded to multi-bitrate DASH
+              </p>
             </div>
 
             <div className="space-y-1.5">
@@ -268,13 +356,34 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
               />
             </div>
 
+            {isUploading && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-xs text-slate-300">
+                  <span>{uploadProgress >= 100 ? 'Finalizing on server...' : 'Uploading...'}</span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-500 transition-all duration-200"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={isUploading || !uploadFile}
               className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-indigo-600/30 transition-all cursor-pointer flex items-center justify-center gap-2"
             >
               <Upload className="w-4 h-4" />
-              <span>{isUploading ? 'Uploading to Server Library...' : 'Upload Video to Library'}</span>
+              <span>
+                {isUploading
+                  ? uploadProgress >= 100
+                    ? 'Finalizing on server...'
+                    : `Uploading (${uploadProgress}%)`
+                  : 'Upload Video to Library'}
+              </span>
             </button>
           </form>
         )}
@@ -328,7 +437,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
               <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Select Local File on Device</label>
               <input
                 type="file"
-                accept="video/mp4,video/webm,video/mkv"
+                accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.avi,.wmv,.flv,.m4v,.ts,.mpeg,.mpg,.3gp,.ogv,.mp3,.aac,.m4a,.wav,.flac,.ogg,.opus,.wma,.alac,.web3mp"
                 onChange={(e) => {
                   if (e.target.files && e.target.files[0]) {
                     const f = e.target.files[0];

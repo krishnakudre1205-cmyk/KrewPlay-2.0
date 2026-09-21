@@ -18,6 +18,7 @@ vi.mock('dashjs', () => {
       { qualityIndex: 1, bitrate: 2500000, height: 720 },
     ],
     setQualityFor: vi.fn(),
+    getQualityFor: vi.fn(() => 0),
     getTracksFor: (type: string) => (type === 'audio' ? audioTracks : []),
     getCurrentTrackFor: (type: string) => (type === 'audio' ? currentAudioTrack : null),
     setCurrentTrack: vi.fn((t: any) => {
@@ -91,6 +92,29 @@ describe('Sub-Phase 2: DashPlaybackAdapter & KrewPlay ABR Integration', () => {
     const switched = adapter.selectAudioTrack('hin');
     expect(switched).toBe(true);
     expect(adapter.getCurrentAudioTrack()?.language).toBe('hi');
+
+    // Verify Available Qualities Discovery
+    const qualities = adapter.getAvailableQualities();
+    expect(qualities).toHaveLength(2);
+    expect(qualities[0].resolution).toBe('360p');
+    expect(qualities[1].resolution).toBe('720p');
+
+    // Verify Manual Quality Selection & Locking
+    adapter.selectQuality('720p');
+    expect(adapter.getCurrentQuality()?.resolution).toBe('720p');
+
+    // With manual lock, updateQualityFromKrewPlayAbr will NOT downgrade to 360p despite low buffer
+    adapter.updateQualityFromKrewPlayAbr(2, 2.0);
+    expect(adapter.getCurrentQuality()?.resolution).toBe('720p');
+
+    // Unlock back to 'auto'
+    adapter.selectQuality('auto');
+    // Low buffer drops from 720p down to 480p
+    adapter.updateQualityFromKrewPlayAbr(2, 2.0);
+    expect(adapter.getCurrentQuality()?.resolution).toBe('480p');
+    // Continued starvation drops to 360p
+    adapter.updateQualityFromKrewPlayAbr(2, 2.0);
+    expect(adapter.getCurrentQuality()?.resolution).toBe('360p');
 
     adapter.cleanup();
     expect(adapter.getIsMseActive()).toBe(false);

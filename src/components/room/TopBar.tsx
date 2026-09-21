@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Copy, Check, Users, Lock, Unlock, Palette, LogOut, Activity } from 'lucide-react';
+import { Copy, Check, Users, Lock, Unlock, Palette, LogOut, Activity, Film } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 
 interface TopBarProps {
@@ -8,6 +8,7 @@ interface TopBarProps {
   participantCount: number;
   isHost: boolean;
   isLocked?: boolean;
+  onChangeMovie?: () => void;
   onToggleLock?: () => void;
   onOpenThemes?: () => void;
   onToggleSyncHud?: () => void;
@@ -20,6 +21,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   participantCount,
   isHost,
   isLocked = false,
+  onChangeMovie,
   onToggleLock,
   onOpenThemes,
   onToggleSyncHud,
@@ -55,6 +57,19 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span className="w-1.5 h-1.5 rounded-full bg-maroon-500 animate-pulse" />
             <span className="truncate">{movieName}</span>
           </div>
+        )}
+
+        {isHost && onChangeMovie && (
+          <button
+            id="change-movie-btn"
+            data-testid="change-movie-btn"
+            onClick={onChangeMovie}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-burgundy-900/70 hover:bg-maroon-700/80 border border-burgundy-700/60 hover:border-maroon-500/80 text-lavender-200 hover:text-white text-xs font-semibold shadow-sm transition-all cursor-pointer group"
+            title="Change Movie (Host Only)"
+          >
+            <Film className="w-3.5 h-3.5 text-maroon-400 group-hover:text-maroon-300" />
+            <span>Change Movie</span>
+          </button>
         )}
       </div>
 

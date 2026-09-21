@@ -58,6 +58,17 @@ export class LocalAbrPreparationManager {
       return;
     }
 
+    const file = source.getFile();
+    if (!file) {
+      this.updateState({
+        status: 'original_active',
+        statusText: 'Local Original (No File Handle)',
+        readyResolutions: ['original'],
+        currentProgressPercent: 100,
+      });
+      return;
+    }
+
     const ladder = LocalManifestBuilder.calculateRepresentationLadder(meta);
     if (ladder.length <= 1) {
       this.updateState({
@@ -76,7 +87,7 @@ export class LocalAbrPreparationManager {
       currentProgressPercent: 0,
     });
 
-    this.transcoder.startProgressiveTranscode(source.getFile(), ladder, {
+    this.transcoder.startProgressiveTranscode(file, ladder, {
       onProgress: (res, percent) => {
         this.updateState({
           currentProgressPercent: percent,

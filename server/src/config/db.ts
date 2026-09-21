@@ -1,25 +1,80 @@
+import dns from 'dns';
+// Prioritize IPv4 DNS resolution to prevent Node/Undici from stalling on unreachable IPv6/NAT64 routes
+if (typeof dns.setDefaultResultOrder === 'function') {
+  dns.setDefaultResultOrder('ipv4first');
+}
+
 import { createClient, Client } from '@libsql/client';
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Ensure .env is loaded regardless of current working directory
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+dotenv.config({ path: path.resolve(process.cwd(), 'server/.env') });
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 
 const dbUrl = process.env.TURSO_DATABASE_URL || 'file:./local.db';
 const authToken = process.env.TURSO_AUTH_TOKEN;
+const isCloudDb = Boolean(process.env.TURSO_DATABASE_URL && !process.env.TURSO_DATABASE_URL.startsWith('file:'));
 
-export const db: Client = createClient({
+const rawClient = createClient({
   url: dbUrl,
   authToken: authToken,
 });
 
+// Resilient wrapper with exponential backoff for transient cloud network interruptions
+const originalExecute = rawClient.execute.bind(rawClient);
+rawClient.execute = async (stmt: any) => {
+  let attempts = 0;
+  const maxAttempts = 3;
+  while (attempts < maxAttempts) {
+    try {
+      return await originalExecute(stmt);
+    } catch (err: any) {
+      attempts++;
+      const isTransient =
+        err?.message?.includes('fetch failed') ||
+        err?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT' ||
+        err?.cause?.name === 'ConnectTimeoutError' ||
+        err?.code === 'ECONNRESET' ||
+        err?.code === 'ETIMEDOUT';
+      if (isTransient && attempts < maxAttempts) {
+        await new Promise((r) => setTimeout(r, attempts * 250));
+        continue;
+      }
+      throw err;
+    }
+  }
+  return await originalExecute(stmt);
+};
+
+export const db: Client = rawClient;
+
 export async function initDb() {
   console.log('[DB] Initializing database tables & schema...');
-  if (
-    process.env.NODE_ENV === 'production' &&
-    (!process.env.TURSO_DATABASE_URL || process.env.TURSO_DATABASE_URL.startsWith('file:'))
-  ) {
-    console.warn(
-      '[DB WARNING] Running in production mode with local file SQLite database! Configure TURSO_DATABASE_URL (libsql://...) and TURSO_AUTH_TOKEN for cloud persistence.'
-    );
+
+  if (isCloudDb) {
+    try {
+      await db.execute('SELECT 1 as alive;');
+      console.log('[DB] Connected to Turso Cloud');
+    } catch (err: any) {
+      console.error('[DB Cloud Error] Failed to connect to Turso Cloud:', err.message || err);
+      throw err;
+    }
+  } else {
+    console.log('[DB] Connected to local SQLite database (LOCAL FALLBACK)');
+    if (
+      process.env.NODE_ENV === 'production' &&
+      (!process.env.TURSO_DATABASE_URL || process.env.TURSO_DATABASE_URL.startsWith('file:'))
+    ) {
+      console.warn(
+        '[DB WARNING] Running in production mode with local file SQLite database! Configure TURSO_DATABASE_URL (libsql://...) and TURSO_AUTH_TOKEN for cloud persistence.'
+      );
+    }
   }
 
   await db.execute(`
@@ -50,6 +105,13 @@ export async function initDb() {
       source_type TEXT DEFAULT 'upload',
       manifest_url TEXT,
       user_id TEXT,
+      is_original_playable INTEGER DEFAULT 0,
+      playable_url TEXT,
+      is_instant_play_ready INTEGER DEFAULT 0,
+      processing_stage TEXT DEFAULT 'uploaded',
+      first_playable_eta TEXT,
+      full_dash_eta TEXT,
+      encoding_speed TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
   `);
@@ -67,6 +129,41 @@ export async function initDb() {
   }
   try {
     await db.execute('ALTER TABLE movies ADD COLUMN manifest_url TEXT;');
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute('ALTER TABLE movies ADD COLUMN is_original_playable INTEGER DEFAULT 0;');
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute('ALTER TABLE movies ADD COLUMN playable_url TEXT;');
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute('ALTER TABLE movies ADD COLUMN is_instant_play_ready INTEGER DEFAULT 0;');
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute("ALTER TABLE movies ADD COLUMN processing_stage TEXT DEFAULT 'uploaded';");
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute('ALTER TABLE movies ADD COLUMN first_playable_eta TEXT;');
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute('ALTER TABLE movies ADD COLUMN full_dash_eta TEXT;');
+  } catch {
+    // Column already exists, ignore
+  }
+  try {
+    await db.execute('ALTER TABLE movies ADD COLUMN encoding_speed TEXT;');
   } catch {
     // Column already exists, ignore
   }
@@ -98,5 +195,6 @@ export async function initDb() {
     );
   `);
 
-  console.log('[DB] Schema migrations complete.');
+  console.log('[DB] Schema initialized successfully');
 }
+

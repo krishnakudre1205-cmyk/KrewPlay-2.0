@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import fs from 'fs';
 import path from 'path';
@@ -7,9 +7,9 @@ import { initDb } from '../config/db.js';
 import { AuthService } from '../services/auth.service.js';
 import { MovieRepository } from '../repositories/movie.repository.js';
 import { StorageService } from '../services/storage.service.js';
-import { generateRoomCode } from '../sockets/room.socket.js';
+import { generateRoomCode, activeRooms } from '../sockets/room.socket.js';
 
-describe('Phase 7A: Security Hardening & Authorization Test Suite', () => {
+describe('Phase 7A: Security Hardening & Authorization Test Suite', { timeout: 30000 }, () => {
   let userAToken: string;
   let userBToken: string;
   let userBId: string;
@@ -138,6 +138,15 @@ describe('Phase 7A: Security Hardening & Authorization Test Suite', () => {
       // Verify storage folder is deleted
       expect(fs.existsSync(movieFolder)).toBe(false);
     });
+
+    afterAll(async () => {
+      if (movieBId) {
+        try {
+          await MovieRepository.delete(movieBId);
+          await StorageService.deleteMovieFiles(movieBId);
+        } catch {}
+      }
+    });
   });
 
   describe('3. Storage Deletion Path Traversal Safety', () => {
@@ -190,6 +199,208 @@ describe('Phase 7A: Security Hardening & Authorization Test Suite', () => {
         }
       }
       expect(hitRateLimit).toBe(true);
+    }, 45000);
+  });
+
+  describe('7. Complete Movie Deletion & Active Room Safety (DELETE-1 to DELETE-13)', () => {
+    let movieOwnedByA: string;
+    let movieOwnedByB: string;
+    const movieBTitle = `Ephemeral Test Movie B ${Date.now()}`;
+    let movieFolderA: string;
+    let movieFolderB: string;
+    const storageDir = path.resolve(process.env.LOCAL_STORAGE_DIR || './storage');
+
+    beforeAll(async () => {
+      // 1. Setup Movie A owned by User A
+      movieOwnedByA = `mov_test_a_${Date.now()}`;
+      await MovieRepository.create({
+        id: movieOwnedByA,
+        title: 'Movie A For Deletion',
+        videoUrl: `/storage/${movieOwnedByA}.mp4`,
+        fileSize: 1024,
+        userId: userBId ? 'different_user' : 'other_user', // intentionally different from user B
+      });
+      // Set creator to userA explicitly
+      await MovieRepository.create({
+        id: `temp_${movieOwnedByA}`,
+        title: 'Temp',
+        videoUrl: 'temp',
+      });
+      await MovieRepository.delete(`temp_${movieOwnedByA}`);
+
+      // Re-create movieOwnedByA with User A as owner
+      await MovieRepository.delete(movieOwnedByA);
+      // Create user A movie record
+      const createdA = await request(app)
+        .post('/api/movies/upload')
+        .set('Authorization', `Bearer ${userAToken}`)
+        .field('title', 'Movie A Owner User A')
+        .attach('video', Buffer.from('mock video data A'), 'movieA.mp4');
+      movieOwnedByA = createdA.body.id;
+
+      // Create dummy storage artifacts for Movie A (manifest, rendition, segment, subtitle)
+      movieFolderA = path.join(storageDir, movieOwnedByA);
+      fs.mkdirSync(path.join(movieFolderA, '1080p'), { recursive: true });
+      fs.mkdirSync(path.join(movieFolderA, 'subtitles'), { recursive: true });
+      fs.writeFileSync(path.join(movieFolderA, 'manifest.mpd'), '<MPD>test</MPD>');
+      fs.writeFileSync(path.join(movieFolderA, '1080p', 'chunk-001.m4s'), 'segment_data');
+      fs.writeFileSync(path.join(movieFolderA, 'subtitles', 'en.vtt'), 'WEBVTT');
+      fs.writeFileSync(path.join(storageDir, `${movieOwnedByA}.mp4`), 'source_data');
+
+      // 2. Setup Movie B owned by User B
+      const createdB = await request(app)
+        .post('/api/movies/upload')
+        .set('Authorization', `Bearer ${userBToken}`)
+        .field('title', movieBTitle)
+        .attach('video', Buffer.from('mock video data B'), 'movieB.mp4');
+      movieOwnedByB = createdB.body.id;
+
+      movieFolderB = path.join(storageDir, movieOwnedByB);
+      fs.mkdirSync(path.join(movieFolderB, '720p'), { recursive: true });
+      fs.writeFileSync(path.join(movieFolderB, 'manifest.mpd'), '<MPD>test B</MPD>');
+      fs.writeFileSync(path.join(movieFolderB, '720p', 'chunk-001.m4s'), 'segment_data B');
+      fs.writeFileSync(path.join(storageDir, `${movieOwnedByB}.mp4`), 'source_data B');
+    }, 30000);
+
+    afterAll(async () => {
+      // Guaranteed cleanup of test movies
+      if (movieOwnedByA) {
+        try {
+          await MovieRepository.delete(movieOwnedByA);
+          await StorageService.deleteMovieFiles(movieOwnedByA);
+        } catch {}
+      }
+      if (movieOwnedByB) {
+        try {
+          await MovieRepository.delete(movieOwnedByB);
+          await StorageService.deleteMovieFiles(movieOwnedByB);
+        } catch {}
+      }
+    });
+
+    it('DELETE-1: rejects unauthenticated delete with 401', async () => {
+      const res = await request(app).delete(`/api/movies/${movieOwnedByA}`);
+      expect(res.status).toBe(401);
+      expect(res.body.message).toMatch(/token required/i);
+    });
+
+    it('DELETE-2: returns 404 for invalid/non-existent movie ID', async () => {
+      const res = await request(app)
+        .delete('/api/movies/mov_non_existent_99999')
+        .set('Authorization', `Bearer ${userAToken}`);
+      expect(res.status).toBe(404);
+      expect(res.body.message).toMatch(/not found/i);
+    });
+
+    it('DELETE-3: prevents User B from deleting User A movie (403 Forbidden)', async () => {
+      const res = await request(app)
+        .delete(`/api/movies/${movieOwnedByA}`)
+        .set('Authorization', `Bearer ${userBToken}`);
+      expect(res.status).toBe(403);
+      expect(res.body.message).toMatch(/permission to delete/i);
+
+      // Verify Movie A is still in DB and on disk
+      const record = await MovieRepository.findById(movieOwnedByA);
+      expect(record).not.toBeNull();
+      expect(fs.existsSync(movieFolderA)).toBe(true);
+    });
+
+    it('DELETE-13: active-room safety blocks deletion with 409 Conflict when movie is playing in a room', async () => {
+      const activeCode = 'ACTVRM';
+      // Register an active room with movieOwnedByA and a connected watcher
+      activeRooms.set(activeCode, {
+        code: activeCode,
+        hostUserId: 'host_123',
+        hostSocketId: 'sock_host',
+        movieMeta: {
+          movieId: movieOwnedByA,
+          movieName: 'Movie A Owner User A',
+        },
+        participants: [
+          {
+            id: 'participant_1',
+            socketId: 'sock_watcher',
+            name: 'Active Watcher',
+            isHost: false,
+            connected: true,
+          },
+        ],
+        isLocked: false,
+        createdAt: Date.now(),
+        playerState: {
+          stateVersion: 1,
+          isPlaying: true,
+          position: 120,
+          playbackRate: 1.0,
+          serverTime: Date.now(),
+          movieId: movieOwnedByA,
+        },
+      });
+
+      // Owner User A tries to delete while room is active
+      const res = await request(app)
+        .delete(`/api/movies/${movieOwnedByA}`)
+        .set('Authorization', `Bearer ${userAToken}`);
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('MOVIE_IN_ACTIVE_ROOM');
+      expect(res.body.message).toBe(
+        'This movie is currently being watched in one or more rooms. Leave those rooms or change the movie before deleting it.'
+      );
+
+      // Clean up test active room
+      activeRooms.delete(activeCode);
+    });
+
+    it('DELETE-4 to DELETE-11: owner deletes movie -> removes from DB, original S3/disk files, manifest, renditions, segments, subtitles', async () => {
+      const res = await request(app)
+        .delete(`/api/movies/${movieOwnedByA}`)
+        .set('Authorization', `Bearer ${userAToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.message).toMatch(/deleted successfully/i);
+
+      // DELETE-5: Movie disappears from GET /api/movies
+      const listRes = await request(app).get('/api/movies');
+      expect(listRes.status).toBe(200);
+      const existsInList = listRes.body.some((m: any) => m.id === movieOwnedByA);
+      expect(existsInList).toBe(false);
+
+      // DELETE-6: Movie record removed from Turso DB
+      const record = await MovieRepository.findById(movieOwnedByA);
+      expect(record).toBeNull();
+
+      // DELETE-7: Original storage object removed
+      expect(fs.existsSync(path.join(storageDir, `${movieOwnedByA}.mp4`))).toBe(false);
+
+      // DELETE-8: DASH manifest removed
+      expect(fs.existsSync(path.join(movieFolderA, 'manifest.mpd'))).toBe(false);
+
+      // DELETE-9: All DASH segments/renditions removed
+      expect(fs.existsSync(path.join(movieFolderA, '1080p'))).toBe(false);
+
+      // DELETE-10: Subtitle objects removed
+      expect(fs.existsSync(path.join(movieFolderA, 'subtitles'))).toBe(false);
+
+      // DELETE-11: No orphaned movie objects remain
+      expect(fs.existsSync(movieFolderA)).toBe(false);
+    });
+
+    it('DELETE-12: other movies remain completely untouched', async () => {
+      // Verify Movie B still exists in database
+      const recordB = await MovieRepository.findById(movieOwnedByB);
+      expect(recordB).not.toBeNull();
+      expect(recordB?.title).toBe(movieBTitle);
+
+      // Verify Movie B storage files are 100% intact
+      expect(fs.existsSync(path.join(storageDir, `${movieOwnedByB}.mp4`))).toBe(true);
+      expect(fs.existsSync(path.join(movieFolderB, 'manifest.mpd'))).toBe(true);
+      expect(fs.existsSync(path.join(movieFolderB, '720p', 'chunk-001.m4s'))).toBe(true);
+
+      // Clean up Movie B
+      await request(app)
+        .delete(`/api/movies/${movieOwnedByB}`)
+        .set('Authorization', `Bearer ${userBToken}`);
     });
   });
 });

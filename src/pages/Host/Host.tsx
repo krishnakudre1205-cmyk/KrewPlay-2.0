@@ -13,10 +13,17 @@ import {
   ChevronRight,
   HardDrive,
   Loader2,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { ProcessingStatusBadge } from '../../components/movie/ProcessingStatusBadge';
+import { DeleteMovieModal } from '../../components/movie/DeleteMovieModal';
+import { CreatePreShowModal } from '../../components/screening/CreatePreShowModal';
+import { ScreeningItem } from '../../types';
+import { ScreeningController } from '../../screening/ScreeningController';
 import { apiClient } from '../../services/api';
+import { DEFAULT_MAX_UPLOAD_SIZE_BYTES } from '../../config/api';
+import { parseYouTubeUrl } from '../../streaming/youtube/youtubeUrl';
 
 export default function Host() {
   const navigate = useNavigate();
@@ -33,6 +40,10 @@ export default function Host() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'date' | 'name' | 'size'>('date');
   const [loadingLibrary, setLoadingLibrary] = useState(false);
+  const [currentUser, setCurrentUser] = useState<any | null>(null);
+  const [movieToDelete, setMovieToDelete] = useState<any | null>(null);
+  const [isDeletingMovie, setIsDeletingMovie] = useState(false);
+  const [showPreShowModal, setShowPreShowModal] = useState(false);
 
   // Upload State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -41,6 +52,8 @@ export default function Host() {
   const [uploadDescription, setUploadDescription] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [maxUploadBytes, setMaxUploadBytes] = useState<number>(DEFAULT_MAX_UPLOAD_SIZE_BYTES);
+  const [maxUploadLabel, setMaxUploadLabel] = useState<string>('10 GB');
 
   // URL State
   const [videoUrl, setVideoUrl] = useState('');
@@ -56,11 +69,28 @@ export default function Host() {
       try {
         const user = JSON.parse(session);
         setName(user.username || '');
+        setCurrentUser(user);
       } catch {
         setName('');
+        setCurrentUser(null);
       }
     }
     fetchLibrary();
+
+    // Fetch dynamic backend upload size configuration
+    apiClient
+      .get('/movies/upload-config')
+      .then((res) => {
+        if (res.data?.maxUploadSizeBytes) {
+          setMaxUploadBytes(res.data.maxUploadSizeBytes);
+        }
+        if (res.data?.formattedLimit) {
+          setMaxUploadLabel(res.data.formattedLimit);
+        }
+      })
+      .catch(() => {
+        // Fallback gracefully to default
+      });
   }, []);
 
   const fetchLibrary = async () => {
@@ -75,10 +105,33 @@ export default function Host() {
     }
   };
 
+  const handleDeleteMovie = async (movieId: string) => {
+    try {
+      setIsDeletingMovie(true);
+      await apiClient.delete(`/movies/${movieId}`);
+      setLibrary((prev) => prev.filter((m) => m.id !== movieId));
+      setMovieToDelete(null);
+      toast.success('Movie deleted successfully.', { icon: '🗑️' });
+      fetchLibrary();
+    } catch (err: any) {
+      const message =
+        err.response?.data?.message || 'Could not delete movie. Please try again.';
+      toast.error(message, { icon: '⚠️', duration: 5000 });
+    } finally {
+      setIsDeletingMovie(false);
+    }
+  };
+
   // Polling for processing movies
   useEffect(() => {
     const hasActiveJobs = library.some(
-      (m) => m.processingStatus === 'uploaded' || m.processingStatus === 'processing',
+      (m) =>
+        m.processingStatus === 'uploaded' ||
+        m.processingStatus === 'processing' ||
+        m.processingStage === 'analyzing' ||
+        m.processingStage === 'preparing_first_playable' ||
+        m.processingStage === 'adaptive_processing' ||
+        (m.processingStatus === 'playable' && !m.manifestUrl)
     );
     if (!hasActiveJobs) return;
 
@@ -126,8 +179,33 @@ export default function Host() {
 
   const handleUploadFile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (uploading) return; // Prevent duplicate uploads
+
     if (!selectedFile || !uploadTitle.trim()) {
       toast.error('Please select a file and enter a title');
+      return;
+    }
+
+    if (selectedFile.size > maxUploadBytes) {
+      toast.error(`Movie is too large. Maximum allowed size is ${maxUploadLabel}.`, { icon: '⚠️' });
+      return;
+    }
+
+    // Ensure user is authenticated before attempting protected movie upload
+    const token =
+      localStorage.getItem('token') ||
+      (() => {
+        try {
+          const u = JSON.parse(localStorage.getItem('user') || '{}');
+          return u && typeof u.token === 'string' && u.token !== 'dev-token' ? u.token : null;
+        } catch {
+          return null;
+        }
+      })();
+
+    if (!token) {
+      toast.error('Please sign in to upload movies to your account', { icon: '🔒' });
+      navigate('/login');
       return;
     }
 
@@ -143,8 +221,7 @@ export default function Host() {
     setUploadProgress(0);
 
     try {
-      await apiClient.post('/movies/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
+      const res = await apiClient.post('/movies/upload', formData, {
         onUploadProgress: (progressEvent) => {
           if (progressEvent.total) {
             const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
@@ -153,47 +230,101 @@ export default function Host() {
         },
       });
 
-      toast.success('Movie uploaded successfully! Transcoding queued.', { icon: '🚀' });
+      const createdMovie = res.data;
+      toast.success(`Movie "${createdMovie.title || uploadTitle}" uploaded! Processing started.`, { icon: '🚀' });
       setSelectedFile(null);
       setSubtitleFiles([]);
       setUploadTitle('');
       setUploadDescription('');
       setStreamMode('library');
-      fetchLibrary();
+      await fetchLibrary();
     } catch (err: any) {
-      console.error(err);
-      toast.error(err.response?.data?.error || 'Upload failed');
+      console.error('[Host Upload Error]:', err);
+      toast.error(err.response?.data?.message || err.response?.data?.error || 'Upload failed');
     } finally {
       setUploading(false);
     }
   };
 
   const handlePlayMovie = (movie: any) => {
+    const isReadyAdaptive = movie.processingStatus === 'ready_adaptive' && !!movie.manifestUrl;
     const movieMeta = {
       movieId: movie.id,
       movieName: movie.title,
       sourceType: 'upload',
-      manifestUrl: movie.manifestUrl || `/storage/${movie.id}/manifest.mpd`,
-      videoUrl: movie.originalUrl,
+      processingStatus: movie.processingStatus || (isReadyAdaptive ? 'ready_adaptive' : 'ready_original_only'),
+      processingStage: movie.processingStage,
+      firstPlayableEta: movie.firstPlayableEta,
+      fullDashEta: movie.fullDashEta,
+      encodingSpeed: movie.encodingSpeed,
+      manifestUrl: isReadyAdaptive ? movie.manifestUrl : undefined,
+      videoUrl: movie.playableUrl || movie.videoUrl || movie.originalUrl,
+      isOriginalPlayable: movie.isOriginalPlayable,
+      isInstantPlayReady: movie.isInstantPlayReady,
+      playableUrl: movie.playableUrl,
       subtitles: movie.subtitles || [],
+      audioTracks: movie.audioTracks || [],
     };
 
     localStorage.setItem(`room_movie_${roomCode}`, JSON.stringify(movieMeta));
     navigate(`/room/${roomCode}`);
   };
 
+  const handleStartScreening = (items: ScreeningItem[], screeningName: string) => {
+    if (!items || items.length === 0) return;
+    const firstItem = items[0];
+    const isReadyAdaptive = firstItem.sourceType === 'upload' && !!firstItem.manifestUrl;
+    const movieMeta = {
+      movieId: firstItem.movieId,
+      movieName: firstItem.movieName,
+      sourceType: firstItem.sourceType,
+      provider: firstItem.provider,
+      videoId: firstItem.videoId,
+      manifestUrl: isReadyAdaptive ? firstItem.manifestUrl : undefined,
+      videoUrl: firstItem.videoUrl,
+      subtitles: firstItem.subtitles || [],
+      audioTracks: firstItem.audioTracks || [],
+    };
+
+    const session = ScreeningController.createSession(items, screeningName);
+
+    localStorage.setItem(`room_movie_${roomCode}`, JSON.stringify(movieMeta));
+    localStorage.setItem(`room_screening_${roomCode}`, JSON.stringify(session));
+    toast.success(`Screening "${screeningName}" created with ${items.length} videos!`, { icon: '🎬' });
+    navigate(`/room/${roomCode}`);
+  };
+
   const handlePlayUrl = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!videoUrl.trim()) {
+    const cleanUrl = videoUrl.trim();
+    if (!cleanUrl) {
       toast.error('Please enter a video URL');
       return;
     }
-    const movieMeta = {
-      movieId: `url_${Date.now()}`,
-      movieName: urlTitle.trim() || 'Online Stream',
-      sourceType: 'url',
-      videoUrl: videoUrl.trim(),
-    };
+
+    const ytInfo = parseYouTubeUrl(cleanUrl);
+    let movieMeta: any;
+
+    if (ytInfo) {
+      movieMeta = {
+        movieId: `yt_${ytInfo.videoId}`,
+        movieName: urlTitle.trim() || `YouTube Video (${ytInfo.videoId})`,
+        sourceType: 'youtube',
+        provider: 'youtube',
+        videoId: ytInfo.videoId,
+        originalUrl: cleanUrl,
+        videoUrl: cleanUrl,
+      };
+      toast.success('YouTube stream initialized!', { icon: '▶️' });
+    } else {
+      movieMeta = {
+        movieId: `url_${Date.now()}`,
+        movieName: urlTitle.trim() || 'Online Stream',
+        sourceType: 'url',
+        videoUrl: cleanUrl,
+      };
+    }
+
     localStorage.setItem(`room_movie_${roomCode}`, JSON.stringify(movieMeta));
     navigate(`/room/${roomCode}`);
   };
@@ -204,6 +335,19 @@ export default function Host() {
       toast.error('Please select a local video file');
       return;
     }
+    const v = document.createElement('video');
+    const ext = localFile.name.split('.').pop()?.toLowerCase();
+    const isStandardNative = ext === 'mp4' || ext === 'webm' || ext === 'ogg' || ext === 'mp3' || ext === 'wav';
+    const canPlay = localFile.type ? v.canPlayType(localFile.type) : '';
+    if (!isStandardNative && canPlay === '') {
+      toast((_t) => (
+        <div className="text-xs">
+          <p className="font-semibold text-lavender-100">Notice: {ext?.toUpperCase()} might not be natively decodable by your browser.</p>
+          <p className="text-lavender-300/70 mt-1">If video fails to play, use "Upload Movie" for automatic server-side DASH normalization.</p>
+        </div>
+      ), { duration: 6000 });
+    }
+
     const subtitles = localSubtitleFile ? [{
       id: 'local_sub',
       label: localSubtitleFile.name.replace(/\.[^/.]+$/, '') || 'Local Subtitles',
@@ -391,6 +535,38 @@ export default function Host() {
               {/* 1. MY LIBRARY TAB */}
               {streamMode === 'library' && (
                 <div className="space-y-4 rounded-2xl bg-burgundy-950/40 border border-burgundy-900/40 p-5">
+                  {/* 🎬 PRE-SHOW SCREENING BANNER */}
+                  <div
+                    id="pre-show-screening-banner"
+                    className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-purple-950/90 via-burgundy-950/95 to-maroon-950/90 border border-pink-500/40 p-5 shadow-2xl transition-all hover:border-pink-500/60"
+                  >
+                    <div className="absolute -right-8 -bottom-8 w-36 h-36 rounded-full bg-pink-600/15 blur-3xl pointer-events-none" />
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 relative z-10">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-xl">🎬</span>
+                          <h3 className="text-sm sm:text-base font-black text-white tracking-wide flex items-center gap-2">
+                            PRE-SHOW SCREENING
+                            <span className="px-2 py-0.5 rounded-full bg-pink-500/20 border border-pink-500/40 text-[10px] font-bold text-pink-300 uppercase tracking-wider">
+                              Cinema Mode
+                            </span>
+                          </h3>
+                        </div>
+                        <p className="text-xs text-lavender-200/90 max-w-lg leading-relaxed">
+                          Create a cinema-style trailer/pre-show before your main movie. Sequence multiple videos from your library to play automatically.
+                        </p>
+                      </div>
+                      <button
+                        id="create-pre-show-btn"
+                        type="button"
+                        onClick={() => setShowPreShowModal(true)}
+                        className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white text-xs font-bold shadow-lg shadow-pink-600/30 hover:shadow-pink-600/50 transition-all cursor-pointer shrink-0"
+                      >
+                        <Sparkles className="w-4 h-4 text-pink-200" />
+                        <span>+ Create Pre-Show</span>
+                      </button>
+                    </div>
+                  </div>
                   {/* Search Bar & Sort */}
                   <div className="flex flex-col sm:flex-row gap-3">
                     <div className="relative flex-1">
@@ -462,17 +638,68 @@ export default function Host() {
                               <ProcessingStatusBadge
                                 status={movie.processingStatus}
                                 progress={movie.processingProgress}
+                                stage={movie.processingStage}
+                                firstPlayableEta={movie.firstPlayableEta}
+                                fullDashEta={movie.fullDashEta}
+                                encodingSpeed={movie.encodingSpeed}
+                                isOriginalPlayable={movie.isOriginalPlayable}
+                                isInstantPlayReady={movie.isInstantPlayReady}
+                                renditions={movie.renditions}
+                                onRetry={async () => {
+                                  try {
+                                    await apiClient.post(`/movies/${movie.id}/retry-processing`);
+                                    toast.success('Retrying adaptive processing...');
+                                    fetchLibrary();
+                                  } catch (err: any) {
+                                    toast.error(err.response?.data?.message || 'Failed to retry');
+                                  }
+                                }}
                               />
                             </div>
                           </div>
 
-                          <button
-                            onClick={() => handlePlayMovie(movie)}
-                            className="p-2.5 rounded-xl bg-maroon-700 hover:bg-maroon-600 text-white shadow-md transition-transform group-hover:scale-105 shrink-0 cursor-pointer"
-                            title="Select movie for watch room"
-                          >
-                            <Play className="w-4 h-4 fill-current ml-0.5" />
-                          </button>
+                          <div className="flex flex-col gap-1.5 shrink-0">
+                            {(() => {
+                              const isPlayable =
+                                (movie.processingStatus === 'ready_adaptive' && !!movie.manifestUrl) ||
+                                movie.processingStatus === 'ready_original_only' ||
+                                movie.processingStatus === 'playable' ||
+                                Boolean(movie.isInstantPlayReady) ||
+                                Boolean(movie.isOriginalPlayable);
+
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={!isPlayable}
+                                  onClick={() => isPlayable && handlePlayMovie(movie)}
+                                  className={`p-2 rounded-xl text-white shadow-md transition-all flex items-center justify-center ${
+                                    isPlayable
+                                      ? 'bg-maroon-700 hover:bg-maroon-600 hover:scale-105 cursor-pointer'
+                                      : 'bg-burgundy-900/40 text-lavender-400/40 cursor-not-allowed opacity-60'
+                                  }`}
+                                  title={isPlayable ? `Play ${movie.title} in watch room` : 'Preparing video for playback...'}
+                                  aria-label={`Play ${movie.title}`}
+                                >
+                                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                                </button>
+                              );
+                            })()}
+
+                            {(!movie.userId || (currentUser && movie.userId === currentUser.id)) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMovieToDelete(movie);
+                                }}
+                                className="p-2 rounded-xl bg-burgundy-900/60 hover:bg-red-950/80 text-lavender-400 hover:text-red-400 border border-burgundy-800/40 hover:border-red-800/60 shadow-sm transition-all hover:scale-105 cursor-pointer flex items-center justify-center"
+                                title="Delete movie"
+                                aria-label={`Delete ${movie.title}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -489,11 +716,24 @@ export default function Host() {
                   <label className="border-2 border-dashed border-burgundy-900/60 hover:border-maroon-600/60 rounded-2xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors bg-burgundy-950/30">
                     <input
                       type="file"
-                      accept="video/mp4,video/mkv,video/webm,video/quicktime"
+                      accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.avi,.wmv,.flv,.m4v,.ts,.mpeg,.mpg,.3gp,.ogv,.mp3,.aac,.m4a,.wav,.flac,.ogg,.opus,.wma,.alac,.web3mp"
                       className="hidden"
                       onChange={(e) => {
                         if (e.target.files && e.target.files[0]) {
                           const file = e.target.files[0];
+                          if (file.size > maxUploadBytes) {
+                            const fileSizeFormatted =
+                              file.size >= 1024 * 1024 * 1024
+                                ? (file.size / (1024 * 1024 * 1024)).toFixed(2) + ' GB'
+                                : (file.size / (1024 * 1024)).toFixed(1) + ' MB';
+                            toast.error(
+                              `Movie is too large (${fileSizeFormatted}). Maximum allowed size is ${maxUploadLabel}.`,
+                              { icon: '⚠️', duration: 5000 }
+                            );
+                            e.target.value = '';
+                            setSelectedFile(null);
+                            return;
+                          }
                           setSelectedFile(file);
                           if (!uploadTitle) {
                             setUploadTitle(file.name.replace(/\.[^/.]+$/, ''));
@@ -506,7 +746,7 @@ export default function Host() {
                       {selectedFile ? selectedFile.name : 'Click or drop video to upload'}
                     </p>
                     <p className="text-xs text-lavender-400/50 mt-1">
-                      MP4, MKV, WebM up to 10GB • Multi-bitrate DASH fMP4 transcode
+                      MP4, MKV, WebM up to {maxUploadLabel} • Multi-bitrate DASH fMP4 transcode
                     </p>
                   </label>
 
@@ -563,7 +803,7 @@ export default function Host() {
                   {uploading && (
                     <div className="space-y-1.5">
                       <div className="flex justify-between text-xs text-lavender-300">
-                        <span>Uploading...</span>
+                        <span>{uploadProgress >= 100 ? 'Finalizing on server...' : 'Uploading...'}</span>
                         <span>{uploadProgress}%</span>
                       </div>
                       <div className="w-full h-2 rounded-full bg-burgundy-900 overflow-hidden">
@@ -580,7 +820,11 @@ export default function Host() {
                     disabled={uploading || !selectedFile}
                     className="w-full py-3.5 rounded-xl bg-gradient-to-r from-maroon-700 to-maroon-600 hover:from-maroon-600 hover:to-maroon-500 text-white font-bold text-sm shadow-lg transition-all disabled:opacity-50 cursor-pointer"
                   >
-                    {uploading ? `Uploading (${uploadProgress}%)` : 'Upload & Transcode'}
+                    {uploading
+                      ? uploadProgress >= 100
+                        ? 'Finalizing on server...'
+                        : `Uploading (${uploadProgress}%)`
+                      : 'Upload & Transcode'}
                   </button>
                 </form>
               )}
@@ -634,7 +878,7 @@ export default function Host() {
                   <label className="border-2 border-dashed border-burgundy-900/60 hover:border-maroon-600/60 rounded-2xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors bg-burgundy-950/30">
                     <input
                       type="file"
-                      accept="video/mp4,video/webm,video/ogg"
+                      accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.avi,.wmv,.flv,.m4v,.ts,.mpeg,.mpg,.3gp,.ogv,.mp3,.aac,.m4a,.wav,.flac,.ogg,.opus,.wma,.alac,.web3mp"
                       className="hidden"
                       onChange={(e) => {
                         if (e.target.files && e.target.files[0]) {
@@ -702,6 +946,24 @@ export default function Host() {
           )}
         </AnimatePresence>
       </motion.div>
+
+      {/* Delete Movie Confirmation Modal */}
+      <DeleteMovieModal
+        isOpen={!!movieToDelete}
+        movie={movieToDelete}
+        onClose={() => {
+          if (!isDeletingMovie) setMovieToDelete(null);
+        }}
+        onConfirm={handleDeleteMovie}
+        isDeleting={isDeletingMovie}
+      />
+
+      {/* Pre-Show Screening Creation Modal */}
+      <CreatePreShowModal
+        isOpen={showPreShowModal}
+        onClose={() => setShowPreShowModal(false)}
+        onStartScreening={handleStartScreening}
+      />
     </div>
   );
 }

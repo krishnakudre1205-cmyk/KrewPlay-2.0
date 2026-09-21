@@ -78,4 +78,9 @@ export class LocalMsePlayer {
   public getIsSwitching(): boolean {
     return this.isSwitching;
   }
+
+  public cleanup(): void {
+    this.activeRendition = null;
+    this.isSwitching = false;
+  }
 }

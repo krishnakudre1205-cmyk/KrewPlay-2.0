@@ -1,0 +1,10 @@
+server/
+android/
+storage/
+.tools/
+scratch/
+screenshots/
+test_chrome*/
+test_media_fixtures/
+*.db
+*.log

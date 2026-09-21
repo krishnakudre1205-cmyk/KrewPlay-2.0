@@ -22,7 +22,6 @@
     "axios": "^1.7.9",
     "dashjs": "^4.7.4",
     "framer-motion": "^12.4.7",
-    "hls.js": "^1.5.18",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

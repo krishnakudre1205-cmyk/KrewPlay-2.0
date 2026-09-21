@@ -8,8 +8,18 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
+    allowedHosts: true,
     watch: {
-      ignored: ['**/scratch/**', '**/test_chrome*/**', '**/dist/**', '**/.git/**'],
+      ignored: [
+        '**/scratch/**',
+        '**/test_chrome*/**',
+        '**/dist/**',
+        '**/.git/**',
+        '**/.cache/**',
+        '**/test_media_fixtures/**',
+        '**/server/storage/**',
+        '**/.tools/**',
+      ],
     },
     proxy: {
       '/api': {

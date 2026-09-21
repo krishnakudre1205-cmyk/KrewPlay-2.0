@@ -56,4 +56,24 @@ export class RemoteUrlSource extends BaseMovieSource {
       };
     }
   }
+
+  public static detectMediaType(url: string): 'mp4' | 'webm' | 'hls' | 'dash' | 'audio' | 'generic' {
+    const clean = url.split('?')[0].toLowerCase();
+    if (clean.endsWith('.mpd')) return 'dash';
+    if (clean.endsWith('.m3u8')) return 'hls';
+    if (clean.endsWith('.mp4') || clean.endsWith('.m4v') || clean.endsWith('.mov')) return 'mp4';
+    if (clean.endsWith('.webm')) return 'webm';
+    if (
+      clean.endsWith('.mp3') ||
+      clean.endsWith('.aac') ||
+      clean.endsWith('.wav') ||
+      clean.endsWith('.flac') ||
+      clean.endsWith('.ogg') ||
+      clean.endsWith('.opus') ||
+      clean.endsWith('.m4a')
+    ) {
+      return 'audio';
+    }
+    return 'generic';
+  }
 }

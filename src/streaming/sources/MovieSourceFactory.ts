@@ -2,6 +2,7 @@ import { IMovieSource } from './MovieSource';
 import { UploadedMovieSource } from './UploadedMovieSource';
 import { RemoteUrlSource } from './RemoteUrlSource';
 import { LocalFileSource } from './LocalFileSource';
+import { YouTubeSource } from './YouTubeSource';
 import { MovieSourceConfig } from '../../types';
 
 export class MovieSourceFactory {
@@ -19,7 +20,10 @@ export class MovieSourceFactory {
           config.processingStatus || 'ready_original_only',
           config.renditions || [],
           subtitles,
-          audioTracks
+          audioTracks,
+          config.isOriginalPlayable !== undefined ? config.isOriginalPlayable : true,
+          config.isInstantPlayReady,
+          config.playableUrl || null
         );
 
       case 'url':
@@ -33,13 +37,22 @@ export class MovieSourceFactory {
         );
 
       case 'local':
-        if (!config.localFile) {
-          throw new Error('Local file is required for LocalFileSource');
-        }
         return new LocalFileSource(
           config.id,
           config.localFile,
           config.renditions || [],
+          subtitles,
+          audioTracks,
+          config.title,
+          config.sourceUrl
+        );
+
+      case 'youtube':
+        return new YouTubeSource(
+          config.id,
+          config.title,
+          config.videoId || '',
+          config.originalUrl || config.sourceUrl,
           subtitles,
           audioTracks
         );

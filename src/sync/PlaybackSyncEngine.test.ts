@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PlaybackSyncEngine } from './PlaybackSyncEngine';
+import { YouTubePlaybackTarget } from './SyncPlaybackTarget';
 import { AuthoritativePlayerState } from '../types';
 
 describe('Sub-Phase 4B: PlaybackSyncEngine & Drift Correction', () => {
@@ -170,6 +171,117 @@ describe('Sub-Phase 4B: PlaybackSyncEngine & Drift Correction', () => {
     engine4.cleanup();
   });
 
+  it('bypasses hard seek cooldown on consecutive authoritative stateVersion updates', () => {
+    const mockSocket = createMockSocket();
+    const video = createMockVideo(10.0);
+    const engine = new PlaybackSyncEngine({
+      socket: mockSocket as any,
+      roomCode: 'TEST01',
+      isHost: false,
+      videoElement: video,
+    });
+
+    // First authoritative state: seek to 60s
+    engine.handleAuthoritativeState({
+      stateVersion: 1,
+      isPlaying: true,
+      position: 60.0,
+      playbackRate: 1.0,
+      serverTime: Date.now(),
+    });
+    expect(video.currentTime).toBeGreaterThanOrEqual(59.9);
+
+    // Second authoritative state arrives quickly (within 200ms): seek to 120s
+    engine.handleAuthoritativeState({
+      stateVersion: 2,
+      isPlaying: true,
+      position: 120.0,
+      playbackRate: 1.0,
+      serverTime: Date.now(),
+    });
+    // Must NOT be blocked by 1000ms cooldown because it is a new authoritative stateVersion
+    expect(video.currentTime).toBeGreaterThanOrEqual(119.9);
+
+    // Third authoritative state: seek back to 30s
+    engine.handleAuthoritativeState({
+      stateVersion: 3,
+      isPlaying: true,
+      position: 30.0,
+      playbackRate: 1.0,
+      serverTime: Date.now(),
+    });
+    expect(video.currentTime).toBeGreaterThanOrEqual(29.9);
+    expect(video.currentTime).toBeLessThanOrEqual(30.5);
+
+    engine.cleanup();
+  });
+
+  it('updates local video.currentTime and emits authoritative command when host calls seek()', () => {
+    const mockSocket = createMockSocket();
+    const video = createMockVideo(5.0);
+    const engine = new PlaybackSyncEngine({
+      socket: mockSocket as any,
+      roomCode: 'TEST01',
+      isHost: true,
+      videoElement: video,
+    });
+
+    engine.seek(60.0);
+
+    expect(video.currentTime).toBe(60.0);
+    expect(mockSocket.emit).toHaveBeenCalledWith('playback:command', {
+      roomCode: 'TEST01',
+      action: 'seek',
+      position: 60.0,
+      playbackRate: 1.0,
+      movieVersion: 1,
+    });
+
+    engine.cleanup();
+  });
+
+  it('drops incoming authoritative state if movieVersion is older than current', () => {
+    const mockSocket = createMockSocket();
+    const video = createMockVideo(0.0);
+    const engine = new PlaybackSyncEngine({
+      socket: mockSocket as any,
+      roomCode: 'TEST01',
+      isHost: false,
+      videoElement: video,
+    });
+
+    // Advance engine to Movie Version 2
+    engine.setMovieVersion(2);
+    expect(engine.getCurrentMovieVersion()).toBe(2);
+
+    // Incoming state from stale Movie Version 1 (e.g. delayed packet from Movie A)
+    engine.handleAuthoritativeState({
+      stateVersion: 99,
+      isPlaying: true,
+      position: 120.0,
+      playbackRate: 1.0,
+      serverTime: Date.now(),
+      movieVersion: 1,
+    });
+
+    // Stale state from version 1 MUST be ignored; video should not seek to 120s
+    expect(video.currentTime).toBe(0.0);
+
+    // Incoming state for current Movie Version 2 MUST be applied
+    engine.handleAuthoritativeState({
+      stateVersion: 1,
+      isPlaying: true,
+      position: 15.0,
+      playbackRate: 1.0,
+      serverTime: Date.now(),
+      movieVersion: 2,
+    });
+
+    expect(video.currentTime).toBeGreaterThanOrEqual(14.9);
+
+    engine.cleanup();
+  });
+
   it('cleans up timers and socket listeners on cleanup()', () => {
     const mockSocket = createMockSocket();
     const engine = new PlaybackSyncEngine({
@@ -183,5 +295,48 @@ describe('Sub-Phase 4B: PlaybackSyncEngine & Drift Correction', () => {
     expect(mockSocket.off).toHaveBeenCalledWith('sync_pong');
     expect(mockSocket.off).toHaveBeenCalledWith('playback:state');
     expect(mockSocket.off).toHaveBeenCalledWith('playback:rejected');
+  });
+
+  it('synchronizes correctly with YouTubePlaybackTarget', () => {
+    const mockSocket = createMockSocket();
+    let ytState = 2; // Paused
+    let ytTime = 10;
+    let ytRate = 1.0;
+
+    const mockYtPlayer = {
+      playVideo: vi.fn(() => { ytState = 1; }),
+      pauseVideo: vi.fn(() => { ytState = 2; }),
+      seekTo: vi.fn((t: number, _allowSeekAhead?: boolean) => { ytTime = t; }),
+      getCurrentTime: vi.fn(() => ytTime),
+      getDuration: vi.fn(() => 300),
+      getPlayerState: vi.fn(() => ytState),
+      getPlaybackRate: vi.fn(() => ytRate),
+      setPlaybackRate: vi.fn((r: number) => { ytRate = r; }),
+    };
+
+    const ytTarget = new YouTubePlaybackTarget(mockYtPlayer);
+
+    const engine = new PlaybackSyncEngine({
+      socket: mockSocket as any,
+      roomCode: 'TEST01',
+      isHost: false,
+      target: ytTarget,
+    });
+
+    // Authoritative play command arrives
+    engine.handleAuthoritativeState({
+      stateVersion: 1,
+      isPlaying: true,
+      position: 50.0,
+      playbackRate: 1.0,
+      serverTime: Date.now(),
+    });
+
+    expect(mockYtPlayer.seekTo.mock.calls[0][0]).toBeCloseTo(50.0, 1);
+    expect(mockYtPlayer.seekTo.mock.calls[0][1]).toBe(true);
+    expect(mockYtPlayer.playVideo).toHaveBeenCalled();
+
+    engine.cleanup();
+    ytTarget.cleanup();
   });
 });
