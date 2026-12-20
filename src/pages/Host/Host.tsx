@@ -24,6 +24,7 @@ import { ScreeningController } from '../../screening/ScreeningController';
 import { apiClient } from '../../services/api';
 import { DEFAULT_MAX_UPLOAD_SIZE_BYTES } from '../../config/api';
 import { parseYouTubeUrl } from '../../streaming/youtube/youtubeUrl';
+import { PcStreamPanel, PcStreamSelection } from '../../components/movie/PcStreamPanel';
 
 export default function Host() {
   const navigate = useNavigate();
@@ -32,8 +33,8 @@ export default function Host() {
   const [roomCreated, setRoomCreated] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // Tabs: library, upload, url, local
-  const [streamMode, setStreamMode] = useState<'library' | 'upload' | 'url' | 'local'>('library');
+  // Tabs: library, upload, url, local, pc
+  const [streamMode, setStreamMode] = useState<'library' | 'upload' | 'url' | 'local' | 'pc'>('library');
 
   // Library State
   const [library, setLibrary] = useState<any[]>([]);
@@ -368,6 +369,22 @@ export default function Host() {
     navigate(`/room/${roomCode}`);
   };
 
+  const handlePlayPcStream = (selection: PcStreamSelection) => {
+    const movieMeta = {
+      movieId: selection.movieId,
+      movieName: selection.movieName,
+      sourceType: 'lan',
+      provider: 'lan',
+      videoUrl: selection.videoUrl,
+      fileSize: selection.fileSize,
+      format: selection.format,
+      pcConnectionMode: selection.connectionMode || 'local',
+      subtitles: [],
+    };
+    localStorage.setItem(`room_movie_${roomCode}`, JSON.stringify(movieMeta));
+    navigate(`/room/${roomCode}`);
+  };
+
   const filteredLibrary = library
     .filter((m) => (m.title || m.movieName || '').toLowerCase().includes(searchQuery.toLowerCase()))
     .sort((a, b) => {
@@ -484,8 +501,8 @@ export default function Host() {
                 </button>
               </div>
 
-              {/* Mode Selection Tabs (4 tabs) */}
-              <div className="grid grid-cols-4 gap-2 bg-burgundy-950/60 p-1.5 rounded-xl border border-burgundy-900/40">
+              {/* Mode Selection Tabs (5 tabs) */}
+              <div className="grid grid-cols-5 gap-1.5 bg-burgundy-950/60 p-1.5 rounded-xl border border-burgundy-900/40">
                 <button
                   type="button"
                   onClick={() => setStreamMode('library')}
@@ -529,6 +546,18 @@ export default function Host() {
                   }`}
                 >
                   💻 Local File
+                </button>
+                <button
+                  type="button"
+                  data-testid="pc-stream-tab"
+                  onClick={() => setStreamMode('pc')}
+                  className={`py-2 px-1 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                    streamMode === 'pc'
+                      ? 'bg-maroon-700 text-white shadow-md'
+                      : 'text-lavender-200/60 hover:text-white'
+                  }`}
+                >
+                  🖥️ My PC
                 </button>
               </div>
 
@@ -941,6 +970,16 @@ export default function Host() {
                     Start Local Streaming
                   </button>
                 </form>
+              )}
+
+              {/* 5. STREAM FROM MY PC TAB (Local Network Media Server) */}
+              {streamMode === 'pc' && (
+                <div
+                  data-testid="pc-stream-panel"
+                  className="space-y-4 rounded-2xl bg-burgundy-950/40 border border-burgundy-900/40 p-5"
+                >
+                  <PcStreamPanel onSelectMovie={handlePlayPcStream} />
+                </div>
               )}
             </motion.div>
           )}

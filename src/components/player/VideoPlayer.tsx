@@ -24,6 +24,10 @@ export interface VideoPlayerProps {
   onVideoRef?: (el: HTMLVideoElement | null) => void;
   onPlaybackTarget?: (target: SyncPlaybackTarget | null) => void;
   selectedQuality?: string;
+  /** Stream from My PC connection mode (only used for sourceType 'lan'). */
+  streamMode?: 'local' | 'remote';
+  /** Quality label shown in the PC stream stats overlay. */
+  streamQualityLabel?: string;
   onSubtitlesLoaded?: (tracks: SubtitleTrack[]) => void;
   onAudioTracksLoaded?: (tracks: AudioTrack[]) => void;
   onAudioTrackChange?: (track: AudioTrack) => void;
@@ -36,6 +40,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   selectedSubtitleId = 'off',
   selectedAudioTrackId,
   selectedQuality,
+  streamMode = 'local',
+  streamQualityLabel,
   autoPlay = false,
   onTimeUpdate,
   onDurationChange,
@@ -53,6 +59,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playbackTech, setPlaybackTech] = useState<string>('Native HTTP Range');
+  const [lanPlaybackError, setLanPlaybackError] = useState<string | null>(null);
+  const [lanStats, setLanStats] = useState<{
+    speedMbps: number | null;
+    buffering: boolean;
+    bufferedAhead: number;
+    connection: 'checking' | 'good' | 'fair' | 'poor';
+  }>({ speedMbps: null, buffering: false, bufferedAhead: 0, connection: 'checking' });
+  const lanRecoveryRef = useRef({ attempts: 0, lastTime: 0 });
   const dashAdapterRef = useRef<DashPlaybackAdapter | null>(null);
   const localMsePlayerRef = useRef<LocalMsePlayer | null>(null);
   const abrControllerRef = useRef<AbrController>(new AbrController());
@@ -108,11 +122,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const video = videoRef.current;
     if (!video || !source) return;
+    setLanPlaybackError(null);
 
     // Preserve active playback metrics across transitions
     const prevTime = video.currentTime > 0 ? video.currentTime : 0;
     const wasPlaying = !video.paused && !video.ended;
     const prevRate = video.playbackRate || 1.0;
+    lanRecoveryRef.current = { attempts: 0, lastTime: prevTime };
+    let lanProbeTimer: ReturnType<typeof setInterval> | null = null;
+    let lanProbeAbort: AbortController | null = null;
+    const lanCleanup: Array<() => void> = [];
 
     // Clean up previous playback adapters
     if (dashAdapterRef.current) {
@@ -224,6 +243,73 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       player.initialize(initialRendition, video);
       localMsePlayerRef.current = player;
       setPlaybackTech('Progressive Local Quality Switching');
+    } else if (sourceType === 'lan') {
+      const streamUrl = source.getInitialPlayableUrl();
+      video.src = streamUrl;
+      setPlaybackTech(
+        streamMode === 'remote'
+          ? 'Remote Direct HTTP Range (Tailscale)'
+          : 'LAN Direct HTTP Range'
+      );
+      setLanStats({ speedMbps: null, buffering: false, bufferedAhead: 0, connection: 'checking' });
+
+      const setBuffering = (buffering: boolean) => {
+        setLanStats((prev) => ({ ...prev, buffering }));
+      };
+      const onWaiting = () => setBuffering(true);
+      const onStalled = () => setBuffering(true);
+      const onPlaying = () => {
+        setBuffering(false);
+        lanRecoveryRef.current.attempts = 0;
+      };
+      const onCanPlay = () => setBuffering(false);
+      const onProgress = () => {
+        try {
+          if (video.buffered.length > 0) {
+            const ahead = Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime);
+            setLanStats((prev) => ({ ...prev, bufferedAhead: ahead }));
+          }
+        } catch {}
+      };
+      video.addEventListener('waiting', onWaiting);
+      video.addEventListener('stalled', onStalled);
+      video.addEventListener('playing', onPlaying);
+      video.addEventListener('canplay', onCanPlay);
+      video.addEventListener('progress', onProgress);
+      lanCleanup.push(() => {
+        video.removeEventListener('waiting', onWaiting);
+        video.removeEventListener('stalled', onStalled);
+        video.removeEventListener('playing', onPlaying);
+        video.removeEventListener('canplay', onCanPlay);
+        video.removeEventListener('progress', onProgress);
+      });
+
+      // Measure the current download speed with a small HTTP Range request.
+      // This shows the real speed between this device and the PC server.
+      lanProbeAbort = new AbortController();
+      const probeSpeed = async () => {
+        if (lanProbeAbort?.signal.aborted) return;
+        const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        try {
+          const res = await fetch(streamUrl, {
+            method: 'GET',
+            cache: 'no-store',
+            headers: { Range: 'bytes=0-131071' },
+            signal: lanProbeAbort?.signal,
+          });
+          if (!res.ok) return;
+          const buf = await res.arrayBuffer();
+          const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const seconds = Math.max(0.001, (endedAt - startedAt) / 1000);
+          const mbps = (buf.byteLength * 8) / seconds / 1_000_000;
+          const connection = mbps >= 4 ? 'good' : mbps >= 1.5 ? 'fair' : 'poor';
+          setLanStats((prev) => ({ ...prev, speedMbps: mbps, connection }));
+        } catch {
+          // A failed probe is not a playback error. Keep the last value.
+        }
+      };
+      probeSpeed();
+      lanProbeTimer = setInterval(probeSpeed, 6000);
     } else {
       video.src = source.getInitialPlayableUrl();
       setPlaybackTech('Direct Video Stream');
@@ -272,6 +358,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     return () => {
       video.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      if (lanProbeTimer) clearInterval(lanProbeTimer);
+      lanProbeAbort?.abort();
+      lanCleanup.forEach((fn) => fn());
       try {
         video.pause();
         video.removeAttribute('src');
@@ -293,7 +382,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       delete (window as any).__dashAdapter;
       delete (window as any).__videoPlayer;
     };
-  }, [sourceId, sourceType, autoPlay, manifestUrl, isAdaptiveReady, isOriginalSelection]);
+  }, [sourceId, sourceType, autoPlay, manifestUrl, isAdaptiveReady, isOriginalSelection, streamMode]);
 
   // Comprehensive component unmount teardown
   useEffect(() => {
@@ -438,6 +527,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const handleTimeUpdate = () => {
     if (!videoRef.current) return;
     const currentTime = videoRef.current.currentTime;
+    if (sourceType === 'lan') {
+      lanRecoveryRef.current.lastTime = currentTime;
+    }
     if (onTimeUpdate) {
       onTimeUpdate(currentTime);
     }
@@ -470,6 +562,48 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
+  const handleVideoError = () => {
+    if (sourceType !== 'lan') return;
+    const video = videoRef.current;
+    const code = video?.error?.code;
+    if (code === 2) {
+      // Network interruption: try to reconnect and resume where playback stopped.
+      if (video && lanRecoveryRef.current.attempts < 2) {
+        lanRecoveryRef.current.attempts += 1;
+        const resumeAt = lanRecoveryRef.current.lastTime || video.currentTime || 0;
+        setLanStats((prev) => ({ ...prev, buffering: true, connection: 'poor' }));
+        window.setTimeout(() => {
+          const el = videoRef.current;
+          if (!el) return;
+          try {
+            el.src = source.getInitialPlayableUrl();
+            el.load();
+            const onMeta = () => {
+              try {
+                if (resumeAt > 1) el.currentTime = resumeAt;
+                el.play().catch(() => {});
+              } catch {}
+              el.removeEventListener('loadedmetadata', onMeta);
+            };
+            el.addEventListener('loadedmetadata', onMeta);
+          } catch {}
+        }, 1200);
+        return;
+      }
+      setLanPlaybackError(
+        streamMode === 'remote'
+          ? 'The connection to the PC server was lost. Check that the server is still running and Tailscale is connected on both devices, then reconnect.'
+          : 'The connection to the PC server was lost. Check that the server is still running and both devices are on the same Wi-Fi, then reconnect.'
+      );
+    } else if (code === 4 || code === 3) {
+      setLanPlaybackError(
+        'This browser cannot play this file. The format or codec is not supported. MP4 (H.264/AAC) and WebM (VP8/VP9) work in most browsers. MKV, AVI and some codecs do not. Convert the file or choose another movie.'
+      );
+    } else {
+      setLanPlaybackError('The movie could not be loaded from the PC server. Check the server and press Connect again.');
+    }
+  };
+
   return (
     <div className="relative w-full h-full bg-black overflow-hidden group shadow-2xl flex items-center justify-center">
       {sourceType === 'youtube' ? (
@@ -494,6 +628,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             onPlay={onPlay}
             onPause={onPause}
             onSeeked={handleSeeked}
+            onError={handleVideoError}
             playsInline
             crossOrigin="anonymous"
           >
@@ -509,6 +644,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               />
             ))}
           </video>
+
+          {/* LAN Playback Error Overlay (unsupported codec or connection loss) */}
+          {sourceType === 'lan' && lanPlaybackError && (
+            <div
+              data-testid="lan-playback-error"
+              className="absolute inset-0 bg-burgundy-950/95 backdrop-blur-sm z-30 flex flex-col items-center justify-center p-6 text-center"
+            >
+              <div className="max-w-md space-y-2">
+                <h3 className="text-base font-bold text-amber-300">Cannot play this movie from the PC</h3>
+                <p className="text-xs text-lavender-200/80 leading-relaxed">{lanPlaybackError}</p>
+              </div>
+            </div>
+          )}
 
           {/* Active WebVTT Subtitle Render Overlay */}
           {activeCueText && (
@@ -526,6 +674,66 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       <div className="absolute top-3 left-3 bg-black/60 backdrop-blur-md px-3 py-1 rounded-xl border border-white/10 text-[10px] font-bold text-slate-300 pointer-events-none z-10">
         Engine: <span data-testid="playback-tech" className="text-indigo-400">{playbackTech}</span>
       </div>
+
+      {/* Stream from My PC: live streaming speed, connection quality and buffering */}
+      {sourceType === 'lan' && (
+        <div
+          data-testid="pc-stream-stats"
+          className="absolute top-3 right-3 bg-black/60 backdrop-blur-md px-3 py-2 rounded-xl border border-white/10 text-[10px] font-semibold text-slate-300 pointer-events-none z-10 space-y-0.5 text-right"
+        >
+          <div>
+            Speed:{' '}
+            <span data-testid="pc-stream-speed" className="text-indigo-400">
+              {lanStats.speedMbps === null ? 'Measuring...' : `${lanStats.speedMbps.toFixed(1)} Mbps`}
+            </span>
+          </div>
+          <div>
+            Connection:{' '}
+            <span
+              data-testid="pc-stream-quality"
+              className={
+                lanStats.connection === 'good'
+                  ? 'text-emerald-400'
+                  : lanStats.connection === 'fair'
+                  ? 'text-amber-300'
+                  : lanStats.connection === 'poor'
+                  ? 'text-red-400'
+                  : 'text-slate-300'
+              }
+            >
+              {lanStats.connection === 'checking'
+                ? 'Checking...'
+                : lanStats.connection === 'good'
+                ? 'Good'
+                : lanStats.connection === 'fair'
+                ? 'Fair'
+                : 'Poor'}
+            </span>
+          </div>
+          <div>
+            Buffer:{' '}
+            <span
+              data-testid="pc-stream-buffering"
+              className={lanStats.buffering ? 'text-amber-300' : 'text-emerald-400'}
+            >
+              {lanStats.buffering
+                ? 'Buffering...'
+                : `OK${lanStats.bufferedAhead > 0 ? ` • ${lanStats.bufferedAhead.toFixed(1)}s ahead` : ''}`}
+            </span>
+          </div>
+          <div>
+            Quality:{' '}
+            <span data-testid="pc-stream-quality-label" className="text-indigo-400">
+              {streamQualityLabel || 'Original'}
+            </span>
+          </div>
+          {streamMode === 'remote' && (
+            <div className="text-[9px] font-medium text-lavender-300/70">
+              Remote speed depends on the PC upload speed
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

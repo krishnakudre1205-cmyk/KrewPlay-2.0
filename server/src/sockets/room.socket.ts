@@ -36,7 +36,7 @@ export interface AudioTrackData {
 export interface RoomMovieMeta {
   movieId?: string;
   movieName?: string;
-  sourceType?: 'upload' | 'url' | 'local' | 'youtube';
+  sourceType?: 'upload' | 'url' | 'local' | 'lan' | 'youtube';
   provider?: string;
   videoId?: string;
   originalUrl?: string;
@@ -79,7 +79,7 @@ export interface ScreeningItem {
   title?: string;
   duration?: number;
   posterUrl?: string;
-  sourceType: 'upload' | 'url' | 'local' | 'youtube';
+  sourceType: 'upload' | 'url' | 'local' | 'lan' | 'youtube';
   provider?: string;
   videoId?: string;
   originalUrl?: string;

@@ -1,4 +1,4 @@
-export type MovieSourceType = 'upload' | 'url' | 'local' | 'cloud' | 'p2p' | 'youtube';
+export type MovieSourceType = 'upload' | 'url' | 'local' | 'lan' | 'cloud' | 'p2p' | 'youtube';
 
 export interface User {
   id: string;
@@ -159,8 +159,12 @@ export interface EmojiReaction {
 export interface RoomMovieMeta {
   movieId?: string;
   movieName?: string;
-  sourceType?: 'upload' | 'url' | 'local' | 'youtube';
-  provider?: 'youtube' | 'local' | 'upload' | 'url';
+  sourceType?: 'upload' | 'url' | 'local' | 'lan' | 'youtube';
+  provider?: 'youtube' | 'local' | 'lan' | 'upload' | 'url';
+  fileSize?: number;
+  format?: string;
+  /** Stream from My PC: local = same Wi-Fi, remote = Tailscale private network. */
+  pcConnectionMode?: 'local' | 'remote';
   videoId?: string;
   originalUrl?: string;
   manifestUrl?: string;

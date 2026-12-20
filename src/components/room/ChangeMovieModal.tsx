@@ -11,12 +11,14 @@ import {
   Loader2,
   FileVideo,
   AlertTriangle,
+  Wifi,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../../services/api';
 import { ProcessingStatusBadge } from '../movie/ProcessingStatusBadge';
 import { parseYouTubeUrl } from '../../streaming/youtube/youtubeUrl';
 import { RoomMovieMeta } from '../../types';
+import { PcStreamPanel, PcStreamSelection } from '../movie/PcStreamPanel';
 
 interface ChangeMovieModalProps {
   isOpen: boolean;
@@ -35,7 +37,7 @@ export const ChangeMovieModal: React.FC<ChangeMovieModalProps> = ({
   roomCode,
   onSelectMovie,
 }) => {
-  const [activeTab, setActiveTab] = useState<'library' | 'url' | 'local'>('library');
+  const [activeTab, setActiveTab] = useState<'library' | 'url' | 'local' | 'pc'>('library');
 
   // Library State
   const [library, setLibrary] = useState<any[]>([]);
@@ -177,6 +179,23 @@ export const ChangeMovieModal: React.FC<ChangeMovieModalProps> = ({
     onClose();
   };
 
+  const handleSelectPcMovie = (selection: PcStreamSelection) => {
+    const movieMeta: RoomMovieMeta = {
+      movieId: selection.movieId,
+      movieName: selection.movieName,
+      sourceType: 'lan',
+      provider: 'lan',
+      videoUrl: selection.videoUrl,
+      fileSize: selection.fileSize,
+      format: selection.format,
+      pcConnectionMode: selection.connectionMode || 'local',
+      subtitles: [],
+    };
+    toast.success(`Streaming "${selection.movieName}" from PC`, { icon: '🖥️' });
+    onSelectMovie(movieMeta);
+    onClose();
+  };
+
   const filteredLibrary = library
     .filter((m) => (m.title || m.movieName || '').toLowerCase().includes(searchQuery.toLowerCase()))
     .sort((a, b) => {
@@ -232,7 +251,7 @@ export const ChangeMovieModal: React.FC<ChangeMovieModalProps> = ({
           </div>
 
           {/* Tab Selector */}
-          <div className="flex items-center gap-2 px-6 pt-4 pb-2">
+          <div className="flex flex-wrap items-center gap-2 px-6 pt-4 pb-2">
             <button
               onClick={() => setActiveTab('library')}
               className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -267,6 +286,19 @@ export const ChangeMovieModal: React.FC<ChangeMovieModalProps> = ({
             >
               <HardDrive className="w-3.5 h-3.5" />
               <span>Local File</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('pc')}
+              data-testid="change-movie-pc-tab"
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'pc'
+                  ? 'bg-maroon-700 text-white shadow-md'
+                  : 'text-lavender-300/60 hover:text-white hover:bg-burgundy-900/30'
+              }`}
+            >
+              <Wifi className="w-3.5 h-3.5" />
+              <span>Stream from My PC</span>
             </button>
           </div>
 
@@ -474,6 +506,13 @@ export const ChangeMovieModal: React.FC<ChangeMovieModalProps> = ({
                   Switch to Local File
                 </button>
               </form>
+            )}
+
+            {/* 4. STREAM FROM MY PC TAB */}
+            {activeTab === 'pc' && (
+              <div data-testid="change-movie-pc-panel">
+                <PcStreamPanel onSelectMovie={handleSelectPcMovie} />
+              </div>
             )}
           </div>
         </motion.div>

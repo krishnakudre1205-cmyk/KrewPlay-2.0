@@ -3,6 +3,7 @@ import { UploadedMovieSource } from './UploadedMovieSource';
 import { RemoteUrlSource } from './RemoteUrlSource';
 import { LocalFileSource } from './LocalFileSource';
 import { YouTubeSource } from './YouTubeSource';
+import { LanMovieSource } from './LanMovieSource';
 import { MovieSourceConfig } from '../../types';
 
 export class MovieSourceFactory {
@@ -45,6 +46,16 @@ export class MovieSourceFactory {
           audioTracks,
           config.title,
           config.sourceUrl
+        );
+
+      case 'lan':
+        return new LanMovieSource(
+          config.id,
+          config.title,
+          config.sourceUrl || '',
+          config.renditions || [],
+          subtitles,
+          audioTracks
         );
 
       case 'youtube':

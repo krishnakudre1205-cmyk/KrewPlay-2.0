@@ -43,6 +43,7 @@ import { IMovieSource } from '../../streaming/sources/MovieSource';
 import { SyncPlaybackTarget } from '../../sync/SyncPlaybackTarget';
 import { useAmbientLighting } from '../../hooks/useAmbientLighting';
 import { SOCKET_URL, API_BASE_URL } from '../../config/api';
+import { pingLanServer } from '../../streaming/lan/LanMediaClient';
 
 const QUICK_EMOJIS = ['👍', '😂', '🍿', '⏸️', '▶️', '❤️', '😱', '👏', '🎉', '🔥'];
 
@@ -109,6 +110,8 @@ export default function Room() {
   });
   const [theme] = useState('default');
   const [isLocked, setIsLocked] = useState(false);
+  const [lanReachable, setLanReachable] = useState<boolean | null>(null);
+  const pcConnectionMode: 'local' | 'remote' = movieMeta?.pcConnectionMode === 'remote' ? 'remote' : 'local';
   const [theatreMode, setTheatreMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -580,6 +583,16 @@ export default function Room() {
         audioTracks: movieMeta.audioTracks || [],
       });
     }
+    if (movieMeta?.sourceType === 'lan') {
+      return MovieSourceFactory.createSource({
+        id: movieMeta.movieId || 'lan_movie',
+        title: movieMeta.movieName || 'PC Stream',
+        sourceType: 'lan',
+        sourceUrl: movieMeta.videoUrl || '',
+        subtitles: movieMeta.subtitles || [],
+        audioTracks: movieMeta.audioTracks || [],
+      });
+    }
     // Default fallback sample stream
     return MovieSourceFactory.createSource({
       id: 'default_sample',
@@ -590,6 +603,37 @@ export default function Room() {
       audioTracks: movieMeta?.audioTracks || [],
     });
   }, [movieMeta]);
+
+  // Stream from My PC: check from THIS device whether the host's PC server is reachable.
+  // Watch-party sync only works when every participant can reach the host's PC server.
+  useEffect(() => {
+    if (movieMeta?.sourceType !== 'lan' || !movieMeta.videoUrl) {
+      setLanReachable(null);
+      return;
+    }
+    if (isHost) {
+      setLanReachable(true);
+      return;
+    }
+    let origin = '';
+    try {
+      origin = new URL(movieMeta.videoUrl).origin;
+    } catch {
+      origin = '';
+    }
+    if (!origin) {
+      setLanReachable(false);
+      return;
+    }
+    let cancelled = false;
+    setLanReachable(null);
+    pingLanServer(origin, { timeoutMs: 3500 }).then((result) => {
+      if (!cancelled) setLanReachable(result.reachable);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [movieMeta?.sourceType, movieMeta?.videoUrl, isHost]);
 
   // Fetch updated subtitles and audio tracks from backend if uploaded movie
   useEffect(() => {
@@ -1549,6 +1593,45 @@ export default function Room() {
             </div>
           )}
 
+          {/* Stream from My PC: Host notice about network reachability */}
+          {isHost && movieMeta?.sourceType === 'lan' && (
+            <div
+              data-testid="lan-host-notice"
+              data-connection-mode={pcConnectionMode}
+              className="bg-burgundy-950/50 border border-lavender-500/25 rounded-2xl p-4 text-xs text-lavender-200 flex items-center gap-3"
+            >
+              <AlertTriangle className="w-5 h-5 shrink-0 text-lavender-300" />
+              <span>
+                {pcConnectionMode === 'remote'
+                  ? 'Streaming directly from your PC over your private Tailscale network (Remote Network mode). Other participants must be signed in to the same Tailscale account, have Tailscale connected, and be able to reach your PC server (Remote sharing must be ACTIVE). If they cannot reach it, playback is limited to your device and watch-party sync is not available for them. Remote speed depends on your PC\'s internet upload speed.'
+                  : 'Streaming directly from your PC over the local network (Local Network mode). Other participants must use the same Wi-Fi and must be able to reach your PC server. If they cannot reach it, playback is limited to your device and watch-party sync is not available for them.'}
+              </span>
+            </div>
+          )}
+
+          {/* Stream from My PC: Watcher reachability indicator */}
+          {!isHost && movieMeta?.sourceType === 'lan' && lanReachable !== false && (
+            <div
+              data-testid="lan-watcher-notice"
+              className={`rounded-2xl p-4 text-xs flex items-center gap-3 border ${
+                lanReachable === true
+                  ? 'bg-emerald-950/20 border-emerald-500/30 text-emerald-300'
+                  : 'bg-burgundy-950/50 border-lavender-500/25 text-lavender-200'
+              }`}
+            >
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <span>
+                {lanReachable === true
+                  ? pcConnectionMode === 'remote'
+                    ? 'Connected to the host PC server over Tailscale. Playback and watch-party sync are active.'
+                    : 'Connected to the host PC server on this network. Playback and watch-party sync are active.'
+                  : pcConnectionMode === 'remote'
+                    ? 'Checking whether the host PC server is reachable over Tailscale...'
+                    : 'Checking whether the host PC server is reachable from this device...'}
+              </span>
+            </div>
+          )}
+
           {/* Universal VideoPlayer Container with Dynamic Ambient Glow */}
           <div className="relative w-full flex items-center justify-center">
             {/* Cinematic Dynamic Ambient Lighting Halo */}
@@ -1623,12 +1706,30 @@ export default function Room() {
               </div>
             )}
 
+            {/* Stream from My PC: Watcher cannot reach host PC server -> explain local-only playback */}
+            {!isHost && movieMeta?.sourceType === 'lan' && lanReachable === false && (
+              <div
+                data-testid="lan-unreachable-overlay"
+                className="absolute inset-0 bg-burgundy-950/95 backdrop-blur-sm z-40 flex flex-col items-center justify-center p-6 text-center"
+              >
+                <AlertTriangle className="w-12 h-12 text-amber-400 mb-3" />
+                <h3 className="text-lg font-bold text-white mb-1">PC Server Not Reachable From This Device</h3>
+                <p className="text-sm text-lavender-300 max-w-md">
+                  {pcConnectionMode === 'remote'
+                    ? 'This movie is on the host\'s computer. Your device cannot reach the host\'s PC server over the internet. For Remote Network mode, install Tailscale, sign in with the same account as the host, and keep Tailscale connected on both devices. Playback is limited to the host\'s device, and watch-party sync is not available for you.'
+                    : 'This movie is on the host\'s computer. Your device cannot reach the host\'s PC server on this network. Playback is limited to the host\'s device, and watch-party sync is not available for you. Connect to the same Wi-Fi as the host, or ask the host to use the KrewPlay Library.'}
+                </p>
+              </div>
+            )}
+
             <VideoPlayer
               key={`player-v${movieVersion}-${movieMeta?.movieId || movieMeta?.videoId || movieMeta?.videoUrl || 'default'}-${mediaGenerationRef.current}`}
               source={movieSource}
               selectedSubtitleId={selectedSubtitleId}
               selectedAudioTrackId={selectedAudioTrackId}
               selectedQuality={selectedQuality.resolution}
+              streamMode={pcConnectionMode}
+              streamQualityLabel={movieMeta?.format ? `Original (${movieMeta.format.toUpperCase()})` : 'Original'}
               onAvailableQualitiesLoaded={(quals) => {
                 setAvailableRepresentations(quals.map((q) => q.resolution));
               }}
